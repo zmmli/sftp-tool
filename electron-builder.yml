@@ -36,4 +36,6 @@ publish:
   owner: zmmli
   repo: sftp-tool
   releaseType: release
+releaseInfo:
+  releaseNotesFile: RELEASE_NOTES.md
 npmRebuild: false
