@@ -1,0 +1,91 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ios-blue: 0 122 255;
+  --ios-green: 52 199 89;
+  --ios-orange: 255 149 0;
+  --ios-red: 255 59 48;
+
+  --ios-bg: 242 242 247;
+  --ios-card: 255 255 255;
+  --ios-label: 28 28 30;
+  --ios-secondary: 99 99 102;
+  --ios-tertiary: 142 142 147;
+
+  --ios-elevated: rgba(255, 255, 255, 0.84);
+  --ios-sidebar: rgba(246, 246, 250, 0.88);
+  --ios-fill: rgba(120, 120, 128, 0.1);
+  --ios-fill-strong: rgba(120, 120, 128, 0.18);
+  --ios-border: rgba(60, 60, 67, 0.12);
+}
+
+.dark {
+  --ios-blue: 10 132 255;
+  --ios-green: 48 209 88;
+  --ios-orange: 255 159 10;
+  --ios-red: 255 69 58;
+
+  --ios-bg: 18 18 20;
+  --ios-card: 28 28 30;
+  --ios-label: 245 245 247;
+  --ios-secondary: 174 174 178;
+  --ios-tertiary: 142 142 147;
+
+  --ios-elevated: rgba(28, 28, 30, 0.86);
+  --ios-sidebar: rgba(24, 24, 27, 0.9);
+  --ios-fill: rgba(120, 120, 128, 0.24);
+  --ios-fill-strong: rgba(120, 120, 128, 0.36);
+  --ios-border: rgba(255, 255, 255, 0.1);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: rgb(var(--ios-bg));
+    color: rgb(var(--ios-label));
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.ios-glass {
+  background: var(--ios-elevated);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+.ios-sidebar-glass {
+  background: var(--ios-sidebar);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+/* Apple-style slim floating scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.32);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.54);
+}

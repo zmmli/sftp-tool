@@ -1,0 +1,234 @@
+export type SftpAuthType = 'password' | 'privateKey'
+
+export interface SftpConnectionConfig {
+  host: string
+  port: number
+  username: string
+  authType: SftpAuthType
+  /** Password or private key passphrase (only sent over IPC on create/update, stored encrypted on disk) */
+  secret?: string
+  /** Whether a secret is already saved on disk (sent to renderer instead of plaintext secret) */
+  hasSecret?: boolean
+  privateKeyPath?: string
+}
+
+export interface ProjectSyncConfig {
+  autoWatch: boolean
+  debounceMs: number
+  concurrency: number
+  deleteRemote: boolean
+  useGitignore: boolean
+  ignorePatterns: string[]
+  burstThreshold: number
+}
+
+export interface ProjectConfig {
+  id: string
+  name: string
+  localPath: string
+  remotePath: string
+  sftp: SftpConnectionConfig
+  sync: ProjectSyncConfig
+  createdAt: string
+  updatedAt: string
+}
+
+export type ProjectInput = Omit<ProjectConfig, 'id' | 'createdAt' | 'updatedAt'> & {
+  id?: string
+}
+
+export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+
+export interface ProjectRuntimeStatus {
+  projectId: string
+  connectionState: ConnectionState
+  connectionError?: string
+  watching: boolean
+  paused: boolean
+  burstPaused: boolean
+  burstPendingCount: number
+  pendingCount: number
+  activeCount: number
+  failedCount: number
+  lastSyncAt?: string
+}
+
+export type FileSyncBadge = 'synced' | 'queued' | 'uploading' | 'failed' | 'ignored' | 'none'
+
+export interface FileTreeNode {
+  name: string
+  /** POSIX-style relative path from project root (e.g. "src/app.ts") */
+  relPath: string
+  /** Full local or remote path */
+  fullPath: string
+  isDirectory: boolean
+  size: number
+  mtimeMs: number
+  syncBadge?: FileSyncBadge
+  ignored?: boolean
+}
+
+export type SyncDirection = 'upload' | 'download' | 'delete' | 'system'
+export type SyncLogLevel = 'info' | 'success' | 'warn' | 'error'
+
+export interface SyncLogEntry {
+  id: string
+  projectId: string
+  timestamp: string
+  direction: SyncDirection
+  level: SyncLogLevel
+  relPath?: string
+  message: string
+  size?: number
+  durationMs?: number
+  error?: string
+}
+
+export type QueueItemStatus = 'queued' | 'running' | 'failed'
+
+export interface QueueTaskSnapshot {
+  id: string
+  projectId: string
+  relPath: string
+  action: 'upload' | 'delete'
+  status: QueueItemStatus
+  attempts: number
+  enqueuedAt: string
+  error?: string
+}
+
+export interface DiffLineItem {
+  type: 'equal' | 'add' | 'remove'
+  leftLineNumber?: number
+  rightLineNumber?: number
+  leftText?: string
+  rightText?: string
+}
+
+export interface FileDiffResult {
+  relPath: string
+  localExists: boolean
+  remoteExists: boolean
+  isBinary: boolean
+  tooLarge: boolean
+  reason?: string
+  localSize?: number
+  remoteSize?: number
+  localMtimeMs?: number
+  remoteMtimeMs?: number
+  localContent?: string
+  remoteContent?: string
+  identical: boolean
+  rows: DiffLineItem[]
+}
+
+export interface FullSyncDiffItem {
+  relPath: string
+  localSize: number
+  remoteSize?: number
+  reason: 'new' | 'modified'
+}
+
+export interface GitChangeItem {
+  path: string
+  origPath?: string
+  indexStatus: string
+  worktreeStatus: string
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  deleted: boolean
+}
+
+export interface GitBranchInfo {
+  name: string
+  current: boolean
+  remote: boolean
+  upstream?: string
+  track?: string
+}
+
+export interface GitCommitSummary {
+  hash: string
+  shortHash: string
+  subject: string
+  author: string
+  relativeTime: string
+  dateIso: string
+  refs: string[]
+}
+
+export interface GitCommitFile {
+  status: string
+  path: string
+  oldPath?: string
+}
+
+export interface GitStatusResult {
+  isRepo: boolean
+  gitAvailable: boolean
+  branch: string
+  headCommit?: string
+  upstream?: string
+  ahead: number
+  behind: number
+  staged: GitChangeItem[]
+  unstaged: GitChangeItem[]
+  totalChanges: number
+  error?: string
+}
+
+export interface GitDiffResult {
+  path: string
+  staged: boolean
+  isBinary: boolean
+  tooLarge: boolean
+  reason?: string
+  oldLabel: string
+  newLabel: string
+  identical: boolean
+  rows: DiffLineItem[]
+}
+
+export interface GitSafeOpResult {
+  ok: boolean
+  output: string
+  sftpAutoPaused: boolean
+  message: string
+}
+
+export type AppTheme = 'light' | 'dark'
+
+export interface AppSettings {
+  minimizeToTray: boolean
+  notifyOnError: boolean
+  linkPaneNavigation: boolean
+  theme: AppTheme
+}
+
+export const DEFAULT_IGNORE_PATTERNS: string[] = [
+  '.git/',
+  'node_modules/',
+  'dist/',
+  'build/',
+  'out/',
+  '__pycache__/',
+  '.venv/',
+  'venv/',
+  '.idea/',
+  '.vscode/',
+  '*.log',
+  '*.tmp',
+  '*.swp',
+  '~$*'
+]
+
+export const DEFAULT_SYNC_CONFIG: ProjectSyncConfig = {
+  autoWatch: true,
+  debounceMs: 350,
+  concurrency: 3,
+  deleteRemote: false,
+  useGitignore: true,
+  ignorePatterns: [...DEFAULT_IGNORE_PATTERNS],
+  burstThreshold: 50
+}

@@ -1,0 +1,372 @@
+import { create } from 'zustand'
+import type {
+  AppSettings,
+  FileDiffResult,
+  FileSyncBadge,
+  FullSyncDiffItem,
+  GitStatusResult,
+  ProjectConfig,
+  ProjectInput,
+  ProjectRuntimeStatus,
+  QueueTaskSnapshot,
+  SyncLogEntry
+} from '@shared/types'
+
+interface ToastMessage {
+  id: number
+  type: 'info' | 'success' | 'error'
+  text: string
+}
+
+interface AppStore {
+  initialized: boolean
+  projects: ProjectConfig[]
+  selectedProjectId: string | null
+  statuses: Record<string, ProjectRuntimeStatus>
+  settings: AppSettings
+  logsByProject: Record<string, SyncLogEntry[]>
+  queueByProject: Record<string, QueueTaskSnapshot[]>
+  badgesByProject: Record<string, Record<string, FileSyncBadge>>
+  localRefreshTick: number
+  remoteRefreshTick: number
+  activeView: 'files' | 'git'
+  gitStatusByProject: Record<string, GitStatusResult>
+  gitShieldBannerByProject: Record<string, string | null>
+
+  // Modals
+  projectModalOpen: boolean
+  editingProject: ProjectConfig | null
+  diffModal: {
+    open: boolean
+    loading: boolean
+    relPath: string
+    result: FileDiffResult | null
+    error?: string
+  }
+  fullSyncModal: {
+    open: boolean
+    loading: boolean
+    items: FullSyncDiffItem[]
+    error?: string
+  }
+  toast: ToastMessage | null
+
+  // Actions
+  init: () => Promise<() => void>
+  selectProject: (projectId: string) => Promise<void>
+  openNewProjectModal: () => void
+  openEditProjectModal: (project: ProjectConfig) => void
+  closeProjectModal: () => void
+  saveProject: (input: ProjectInput) => Promise<ProjectConfig>
+  deleteProject: (projectId: string) => Promise<void>
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  connectProject: (projectId: string) => Promise<void>
+  disconnectProject: (projectId: string) => Promise<void>
+  toggleWatch: (projectId: string, enabled: boolean) => Promise<void>
+  setPaused: (projectId: string, paused: boolean) => Promise<void>
+  resolveBurst: (projectId: string, decision: 'continue' | 'discard') => Promise<void>
+  openDiffModal: (projectId: string, relPath: string) => Promise<void>
+  closeDiffModal: () => void
+  openFullSyncModal: (projectId: string) => Promise<void>
+  closeFullSyncModal: () => void
+  clearLogs: (projectId: string) => Promise<void>
+  retryFailed: (projectId: string, taskId?: string) => Promise<void>
+  clearFailed: (projectId: string) => Promise<void>
+  showToast: (type: ToastMessage['type'], text: string) => void
+  bumpLocalRefresh: () => void
+  bumpRemoteRefresh: () => void
+  setActiveView: (view: 'files' | 'git') => void
+  refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
+  setGitShieldBanner: (projectId: string, message: string | null) => void
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+export const useAppStore = create<AppStore>((set, get) => ({
+  initialized: false,
+  projects: [],
+  selectedProjectId: null,
+  statuses: {},
+  settings: {
+    minimizeToTray: true,
+    notifyOnError: true,
+    linkPaneNavigation: true,
+    theme: 'light'
+  },
+  logsByProject: {},
+  queueByProject: {},
+  badgesByProject: {},
+  localRefreshTick: 0,
+  remoteRefreshTick: 0,
+  activeView: 'files',
+  gitStatusByProject: {},
+  gitShieldBannerByProject: {},
+
+  projectModalOpen: false,
+  editingProject: null,
+  diffModal: {
+    open: false,
+    loading: false,
+    relPath: '',
+    result: null
+  },
+  fullSyncModal: {
+    open: false,
+    loading: false,
+    items: []
+  },
+  toast: null,
+
+  showToast: (type, text) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    const id = Date.now()
+    set({ toast: { id, type, text } })
+    toastTimer = setTimeout(() => {
+      if (get().toast?.id === id) {
+        set({ toast: null })
+      }
+    }, 3500)
+  },
+
+  bumpLocalRefresh: () => set((s) => ({ localRefreshTick: s.localRefreshTick + 1 })),
+  bumpRemoteRefresh: () => set((s) => ({ remoteRefreshTick: s.remoteRefreshTick + 1 })),
+  setActiveView: (view) => set({ activeView: view }),
+  refreshGitStatus: async (projectId) => {
+    try {
+      const st = await window.sftpApi.gitStatus(projectId)
+      set((s) => ({
+        gitStatusByProject: { ...s.gitStatusByProject, [projectId]: st }
+      }))
+      return st
+    } catch {
+      return null
+    }
+  },
+  setGitShieldBanner: (projectId, message) =>
+    set((s) => ({
+      gitShieldBannerByProject: { ...s.gitShieldBannerByProject, [projectId]: message }
+    })),
+
+  init: async () => {
+    const api = window.sftpApi
+    const [projects, statuses, settings] = await Promise.all([
+      api.listProjects(),
+      api.getAllStatuses(),
+      api.getSettings()
+    ])
+
+    const initialSelected = projects[0]?.id ?? null
+    set({
+      initialized: true,
+      projects,
+      statuses,
+      settings,
+      selectedProjectId: initialSelected
+    })
+
+    if (initialSelected) {
+      await get().selectProject(initialSelected)
+    }
+
+    const unsubs = [
+      api.onStatusChange((status) => {
+        set((s) => ({
+          statuses: { ...s.statuses, [status.projectId]: status }
+        }))
+      }),
+      api.onLog((entry) => {
+        set((s) => {
+          const prev = s.logsByProject[entry.projectId] ?? []
+          const next = [...prev, entry].slice(-500)
+          return {
+            logsByProject: { ...s.logsByProject, [entry.projectId]: next }
+          }
+        })
+      }),
+      api.onQueueUpdate(({ projectId, tasks, badges }) => {
+        set((s) => ({
+          queueByProject: { ...s.queueByProject, [projectId]: tasks },
+          badgesByProject: { ...s.badgesByProject, [projectId]: badges }
+        }))
+      }),
+      api.onLocalChanged(({ projectId }) => {
+        if (get().selectedProjectId === projectId) {
+          set((s) => ({ localRefreshTick: s.localRefreshTick + 1 }))
+          void get().refreshGitStatus(projectId)
+        }
+      }),
+      api.onRemoteChanged(({ projectId }) => {
+        if (get().selectedProjectId === projectId) {
+          set((s) => ({ remoteRefreshTick: s.remoteRefreshTick + 1 }))
+        }
+      }),
+      api.onProjectsChanged((list) => {
+        set((s) => {
+          const exists = list.some((p) => p.id === s.selectedProjectId)
+          return {
+            projects: list,
+            selectedProjectId: exists ? s.selectedProjectId : (list[0]?.id ?? null)
+          }
+        })
+      })
+    ]
+
+    return () => {
+      for (const fn of unsubs) fn()
+    }
+  },
+
+  selectProject: async (projectId) => {
+    set({ selectedProjectId: projectId })
+    const api = window.sftpApi
+    const [logs, queue, badges] = await Promise.all([
+      api.getLogs(projectId),
+      api.getQueue(projectId),
+      api.getFileBadges(projectId)
+    ])
+    set((s) => ({
+      logsByProject: { ...s.logsByProject, [projectId]: logs },
+      queueByProject: { ...s.queueByProject, [projectId]: queue },
+      badgesByProject: { ...s.badgesByProject, [projectId]: badges }
+    }))
+    void get().refreshGitStatus(projectId)
+  },
+
+  openNewProjectModal: () => set({ projectModalOpen: true, editingProject: null }),
+  openEditProjectModal: (project) => set({ projectModalOpen: true, editingProject: project }),
+  closeProjectModal: () => set({ projectModalOpen: false, editingProject: null }),
+
+  saveProject: async (input) => {
+    const saved = await window.sftpApi.saveProject(input)
+    const projects = await window.sftpApi.listProjects()
+    set({
+      projects,
+      selectedProjectId: saved.id,
+      projectModalOpen: false,
+      editingProject: null
+    })
+    await get().selectProject(saved.id)
+    get().showToast('success', input.id ? `已更新项目「${saved.name}」` : `已创建项目「${saved.name}」`)
+    return saved
+  },
+
+  deleteProject: async (projectId) => {
+    const target = get().projects.find((p) => p.id === projectId)
+    await window.sftpApi.deleteProject(projectId)
+    const projects = await window.sftpApi.listProjects()
+    const nextSelected =
+      get().selectedProjectId === projectId ? (projects[0]?.id ?? null) : get().selectedProjectId
+    set({ projects, selectedProjectId: nextSelected })
+    if (nextSelected) {
+      await get().selectProject(nextSelected)
+    }
+    get().showToast('info', `已删除项目「${target?.name ?? ''}」`)
+  },
+
+  updateSettings: async (patch) => {
+    const settings = await window.sftpApi.saveSettings(patch)
+    set({ settings })
+  },
+
+  connectProject: async (projectId) => {
+    try {
+      const status = await window.sftpApi.connectProject(projectId)
+      set((s) => ({
+        statuses: { ...s.statuses, [projectId]: status },
+        remoteRefreshTick: s.remoteRefreshTick + 1
+      }))
+      get().showToast('success', 'SFTP 连接成功')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      get().showToast('error', `连接失败: ${msg}`)
+    }
+  },
+
+  disconnectProject: async (projectId) => {
+    const status = await window.sftpApi.disconnectProject(projectId)
+    set((s) => ({
+      statuses: { ...s.statuses, [projectId]: status }
+    }))
+    get().showToast('info', '已断开 SFTP 连接')
+  },
+
+  toggleWatch: async (projectId, enabled) => {
+    try {
+      const status = await window.sftpApi.toggleWatch(projectId, enabled)
+      set((s) => ({ statuses: { ...s.statuses, [projectId]: status } }))
+      get().showToast('info', enabled ? '已开启本地外部修改自动同步' : '已停止本地文件监听')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      get().showToast('error', `切换监听失败: ${msg}`)
+    }
+  },
+
+  setPaused: async (projectId, paused) => {
+    const status = await window.sftpApi.setPaused(projectId, paused)
+    set((s) => ({ statuses: { ...s.statuses, [projectId]: status } }))
+  },
+
+  resolveBurst: async (projectId, decision) => {
+    const status = await window.sftpApi.resolveBurst(projectId, decision)
+    set((s) => ({ statuses: { ...s.statuses, [projectId]: status } }))
+  },
+
+  openDiffModal: async (projectId, relPath) => {
+    set({
+      diffModal: { open: true, loading: true, relPath, result: null, error: undefined }
+    })
+    try {
+      const result = await window.sftpApi.compareFile(projectId, relPath)
+      set({
+        diffModal: { open: true, loading: false, relPath, result }
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      set({
+        diffModal: { open: true, loading: false, relPath, result: null, error: msg }
+      })
+    }
+  },
+
+  closeDiffModal: () =>
+    set({
+      diffModal: { open: false, loading: false, relPath: '', result: null }
+    }),
+
+  openFullSyncModal: async (projectId) => {
+    set({
+      fullSyncModal: { open: true, loading: true, items: [], error: undefined }
+    })
+    try {
+      const items = await window.sftpApi.scanFullSyncDiff(projectId)
+      set({
+        fullSyncModal: { open: true, loading: false, items }
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      set({
+        fullSyncModal: { open: true, loading: false, items: [], error: msg }
+      })
+    }
+  },
+
+  closeFullSyncModal: () =>
+    set({
+      fullSyncModal: { open: false, loading: false, items: [] }
+    }),
+
+  clearLogs: async (projectId) => {
+    await window.sftpApi.clearLogs(projectId)
+    set((s) => ({
+      logsByProject: { ...s.logsByProject, [projectId]: [] }
+    }))
+  },
+
+  retryFailed: async (projectId, taskId) => {
+    await window.sftpApi.retryFailed(projectId, taskId)
+  },
+
+  clearFailed: async (projectId) => {
+    await window.sftpApi.clearFailed(projectId)
+  }
+}))

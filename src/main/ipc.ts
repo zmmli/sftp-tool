@@ -1,0 +1,195 @@
+import { dialog, ipcMain, shell, type BrowserWindow } from 'electron'
+import type { AppSettings, ProjectInput, SftpConnectionConfig } from '../shared/types'
+import { resolveLocalPath } from './services/pathUtils'
+import type { SyncOrchestrator } from './services/syncOrchestrator'
+
+export function registerIpcHandlers(
+  orchestrator: SyncOrchestrator,
+  getWindow: () => BrowserWindow | null
+): void {
+  const sendToRenderer = (channel: string, payload: unknown): void => {
+    const win = getWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel, payload)
+    }
+  }
+
+  // Forward orchestrator real-time events to renderer
+  orchestrator.on('status-change', (status) => sendToRenderer('event:status-change', status))
+  orchestrator.on('log', (entry) => sendToRenderer('event:log', entry))
+  orchestrator.on('queue-update', (payload) => sendToRenderer('event:queue-update', payload))
+  orchestrator.on('local-changed', (payload) => sendToRenderer('event:local-changed', payload))
+  orchestrator.on('remote-changed', (payload) => sendToRenderer('event:remote-changed', payload))
+  orchestrator.on('projects-changed', (list) => sendToRenderer('event:projects-changed', list))
+
+  // Projects & Settings
+  ipcMain.handle('projects:list', () => orchestrator.listProjects())
+  ipcMain.handle('projects:save', (_e, input: ProjectInput) => orchestrator.saveProject(input))
+  ipcMain.handle('projects:delete', (_e, projectId: string) =>
+    orchestrator.deleteProject(projectId)
+  )
+  ipcMain.handle('projects:statuses', () => orchestrator.getAllRuntimeStatuses())
+  ipcMain.handle('settings:get', () => orchestrator.getSettings())
+  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) =>
+    orchestrator.saveSettings(patch)
+  )
+
+  // SFTP connection & watching
+  ipcMain.handle(
+    'sftp:test',
+    (_e, projectId: string | undefined, sftp: SftpConnectionConfig, remotePath: string) =>
+      orchestrator.testConnection(projectId, sftp, remotePath)
+  )
+  ipcMain.handle('sftp:connect', (_e, projectId: string) => orchestrator.connectProject(projectId))
+  ipcMain.handle('sftp:disconnect', (_e, projectId: string) =>
+    orchestrator.disconnectProject(projectId)
+  )
+  ipcMain.handle('watch:toggle', (_e, projectId: string, enabled: boolean) =>
+    orchestrator.setWatchEnabled(projectId, enabled)
+  )
+  ipcMain.handle('watch:pause', (_e, projectId: string, paused: boolean) =>
+    orchestrator.setPaused(projectId, paused)
+  )
+  ipcMain.handle('watch:resolve-burst', (_e, projectId: string, decision: 'continue' | 'discard') =>
+    orchestrator.resolveBurst(projectId, decision)
+  )
+
+  // File trees & actions
+  ipcMain.handle('files:list-local', (_e, projectId: string, relDir: string) =>
+    orchestrator.listLocalDir(projectId, relDir)
+  )
+  ipcMain.handle('files:list-remote', (_e, projectId: string, relDir: string) =>
+    orchestrator.listRemoteDir(projectId, relDir)
+  )
+  ipcMain.handle('files:upload', (_e, projectId: string, relPaths: string[], force?: boolean) =>
+    orchestrator.uploadPaths(projectId, relPaths, force ?? true)
+  )
+  ipcMain.handle('files:download', (_e, projectId: string, relPath: string) =>
+    orchestrator.downloadFile(projectId, relPath)
+  )
+  ipcMain.handle('files:delete-remote', (_e, projectId: string, relPath: string, isDir: boolean) =>
+    orchestrator.deleteRemote(projectId, relPath, isDir)
+  )
+  ipcMain.handle('files:mkdir-remote', (_e, projectId: string, relDir: string) =>
+    orchestrator.mkdirRemote(projectId, relDir)
+  )
+  ipcMain.handle(
+    'files:rename-remote',
+    (_e, projectId: string, oldRelPath: string, newRelPath: string) =>
+      orchestrator.renameRemote(projectId, oldRelPath, newRelPath)
+  )
+  ipcMain.handle('files:compare', (_e, projectId: string, relPath: string) =>
+    orchestrator.compareFile(projectId, relPath)
+  )
+  ipcMain.handle('files:scan-diff', (_e, projectId: string) =>
+    orchestrator.scanFullSyncDiff(projectId)
+  )
+  ipcMain.handle('files:add-ignore', (_e, projectId: string, pattern: string) =>
+    orchestrator.addIgnorePattern(projectId, pattern)
+  )
+  ipcMain.handle('files:open-in-explorer', (_e, projectId: string, relPath: string) => {
+    const project = orchestrator.listProjects().find((p) => p.id === projectId)
+    if (!project) return
+    const target = relPath ? resolveLocalPath(project.localPath, relPath) : project.localPath
+    shell.showItemInFolder(target)
+  })
+
+  // Queue & Logs
+  ipcMain.handle('logs:get', (_e, projectId: string) => orchestrator.getLogs(projectId))
+  ipcMain.handle('logs:clear', (_e, projectId: string) => orchestrator.clearLogs(projectId))
+  ipcMain.handle('queue:get', (_e, projectId: string) => orchestrator.getQueue(projectId))
+  ipcMain.handle('queue:badges', (_e, projectId: string) => orchestrator.getFileBadges(projectId))
+  ipcMain.handle('queue:retry', (_e, projectId: string, taskId?: string) =>
+    orchestrator.retryFailed(projectId, taskId)
+  )
+  ipcMain.handle('queue:clear-failed', (_e, projectId: string) =>
+    orchestrator.clearFailed(projectId)
+  )
+
+  // Git Operations
+  ipcMain.handle('git:status', (_e, projectId: string) => orchestrator.gitStatus(projectId))
+  ipcMain.handle('git:init', (_e, projectId: string) => orchestrator.gitInit(projectId))
+  ipcMain.handle('git:stage', (_e, projectId: string, paths?: string[]) =>
+    orchestrator.gitStage(projectId, paths)
+  )
+  ipcMain.handle('git:unstage', (_e, projectId: string, paths?: string[]) =>
+    orchestrator.gitUnstage(projectId, paths)
+  )
+  ipcMain.handle(
+    'git:discard',
+    (_e, projectId: string, items: Array<{ path: string; untracked?: boolean }>) =>
+      orchestrator.gitDiscard(projectId, items)
+  )
+  ipcMain.handle(
+    'git:commit',
+    (_e, projectId: string, message: string, options?: { amend?: boolean; push?: boolean }) =>
+      orchestrator.gitCommit(projectId, message, options)
+  )
+  ipcMain.handle('git:fetch', (_e, projectId: string) => orchestrator.gitFetch(projectId))
+  ipcMain.handle('git:pull', (_e, projectId: string) => orchestrator.gitPull(projectId))
+  ipcMain.handle('git:push', (_e, projectId: string) => orchestrator.gitPush(projectId))
+  ipcMain.handle('git:branches', (_e, projectId: string) => orchestrator.gitListBranches(projectId))
+  ipcMain.handle('git:checkout', (_e, projectId: string, branchName: string) =>
+    orchestrator.gitCheckoutBranch(projectId, branchName)
+  )
+  ipcMain.handle('git:create-branch', (_e, projectId: string, newBranchName: string) =>
+    orchestrator.gitCreateBranch(projectId, newBranchName)
+  )
+  ipcMain.handle('git:log', (_e, projectId: string, limit?: number) =>
+    orchestrator.gitLog(projectId, limit)
+  )
+  ipcMain.handle('git:commit-files', (_e, projectId: string, commitHash: string) =>
+    orchestrator.gitCommitFiles(projectId, commitHash)
+  )
+  ipcMain.handle('git:diff', (_e, projectId: string, relPath: string, staged: boolean) =>
+    orchestrator.gitFileDiff(projectId, relPath, staged)
+  )
+  ipcMain.handle('git:upload-changes', (_e, projectId: string) =>
+    orchestrator.gitUploadChangesToSftp(projectId)
+  )
+  ipcMain.handle('git:upload-commit', (_e, projectId: string, commitHash: string) =>
+    orchestrator.gitUploadCommitToSftp(projectId, commitHash)
+  )
+
+  // Native Window Controls (for custom frameless Apple-style title bar)
+  ipcMain.handle('window:minimize', () => {
+    getWindow()?.minimize()
+  })
+  ipcMain.handle('window:toggle-maximize', () => {
+    const win = getWindow()
+    if (!win) return false
+    if (win.isMaximized()) {
+      win.unmaximize()
+      return false
+    }
+    win.maximize()
+    return true
+  })
+  ipcMain.handle('window:close', () => {
+    getWindow()?.close()
+  })
+  ipcMain.handle('window:is-maximized', () => {
+    return getWindow()?.isMaximized() ?? false
+  })
+
+  // Native Dialogs
+  ipcMain.handle('dialog:pick-folder', async () => {
+    const win = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openDirectory'],
+      title: '选择本地项目根目录'
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? null : res.filePaths[0]
+  })
+
+  ipcMain.handle('dialog:pick-key-file', async () => {
+    const win = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      title: '选择 SSH 私钥文件'
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? null : res.filePaths[0]
+  })
+}

@@ -1,0 +1,177 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  AppSettings,
+  FileDiffResult,
+  FileSyncBadge,
+  FileTreeNode,
+  FullSyncDiffItem,
+  GitBranchInfo,
+  GitCommitFile,
+  GitCommitSummary,
+  GitDiffResult,
+  GitSafeOpResult,
+  GitStatusResult,
+  ProjectConfig,
+  ProjectInput,
+  ProjectRuntimeStatus,
+  QueueTaskSnapshot,
+  SftpConnectionConfig,
+  SyncLogEntry
+} from '../shared/types'
+
+type Unsubscribe = () => void
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): Unsubscribe {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload)
+  ipcRenderer.on(channel, listener)
+  return () => {
+    ipcRenderer.removeListener(channel, listener)
+  }
+}
+
+export const api = {
+  // Projects & Settings
+  listProjects: (): Promise<ProjectConfig[]> => ipcRenderer.invoke('projects:list'),
+  saveProject: (input: ProjectInput): Promise<ProjectConfig> =>
+    ipcRenderer.invoke('projects:save', input),
+  deleteProject: (projectId: string): Promise<boolean> =>
+    ipcRenderer.invoke('projects:delete', projectId),
+  getAllStatuses: (): Promise<Record<string, ProjectRuntimeStatus>> =>
+    ipcRenderer.invoke('projects:statuses'),
+  getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
+  saveSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
+    ipcRenderer.invoke('settings:save', patch),
+
+  // SFTP & Watch
+  testConnection: (
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    remotePath: string
+  ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> =>
+    ipcRenderer.invoke('sftp:test', projectId, sftp, remotePath),
+  connectProject: (projectId: string): Promise<ProjectRuntimeStatus> =>
+    ipcRenderer.invoke('sftp:connect', projectId),
+  disconnectProject: (projectId: string): Promise<ProjectRuntimeStatus> =>
+    ipcRenderer.invoke('sftp:disconnect', projectId),
+  toggleWatch: (projectId: string, enabled: boolean): Promise<ProjectRuntimeStatus> =>
+    ipcRenderer.invoke('watch:toggle', projectId, enabled),
+  setPaused: (projectId: string, paused: boolean): Promise<ProjectRuntimeStatus> =>
+    ipcRenderer.invoke('watch:pause', projectId, paused),
+  resolveBurst: (
+    projectId: string,
+    decision: 'continue' | 'discard'
+  ): Promise<ProjectRuntimeStatus> => ipcRenderer.invoke('watch:resolve-burst', projectId, decision),
+
+  // File Operations
+  listLocalDir: (projectId: string, relDir: string): Promise<FileTreeNode[]> =>
+    ipcRenderer.invoke('files:list-local', projectId, relDir),
+  listRemoteDir: (projectId: string, relDir: string): Promise<FileTreeNode[]> =>
+    ipcRenderer.invoke('files:list-remote', projectId, relDir),
+  uploadPaths: (
+    projectId: string,
+    relPaths: string[],
+    force = true
+  ): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('files:upload', projectId, relPaths, force),
+  downloadFile: (projectId: string, relPath: string): Promise<void> =>
+    ipcRenderer.invoke('files:download', projectId, relPath),
+  deleteRemote: (projectId: string, relPath: string, isDir: boolean): Promise<void> =>
+    ipcRenderer.invoke('files:delete-remote', projectId, relPath, isDir),
+  mkdirRemote: (projectId: string, relDir: string): Promise<void> =>
+    ipcRenderer.invoke('files:mkdir-remote', projectId, relDir),
+  renameRemote: (projectId: string, oldRelPath: string, newRelPath: string): Promise<void> =>
+    ipcRenderer.invoke('files:rename-remote', projectId, oldRelPath, newRelPath),
+  compareFile: (projectId: string, relPath: string): Promise<FileDiffResult> =>
+    ipcRenderer.invoke('files:compare', projectId, relPath),
+  scanFullSyncDiff: (projectId: string): Promise<FullSyncDiffItem[]> =>
+    ipcRenderer.invoke('files:scan-diff', projectId),
+  addIgnorePattern: (projectId: string, pattern: string): Promise<ProjectConfig> =>
+    ipcRenderer.invoke('files:add-ignore', projectId, pattern),
+  openInExplorer: (projectId: string, relPath: string): Promise<void> =>
+    ipcRenderer.invoke('files:open-in-explorer', projectId, relPath),
+
+  // Logs & Queue
+  getLogs: (projectId: string): Promise<SyncLogEntry[]> =>
+    ipcRenderer.invoke('logs:get', projectId),
+  clearLogs: (projectId: string): Promise<void> => ipcRenderer.invoke('logs:clear', projectId),
+  getQueue: (projectId: string): Promise<QueueTaskSnapshot[]> =>
+    ipcRenderer.invoke('queue:get', projectId),
+  getFileBadges: (projectId: string): Promise<Record<string, FileSyncBadge>> =>
+    ipcRenderer.invoke('queue:badges', projectId),
+  retryFailed: (projectId: string, taskId?: string): Promise<void> =>
+    ipcRenderer.invoke('queue:retry', projectId, taskId),
+  clearFailed: (projectId: string): Promise<void> =>
+    ipcRenderer.invoke('queue:clear-failed', projectId),
+
+  // Git Operations
+  gitStatus: (projectId: string): Promise<GitStatusResult> =>
+    ipcRenderer.invoke('git:status', projectId),
+  gitInit: (projectId: string): Promise<string> => ipcRenderer.invoke('git:init', projectId),
+  gitStage: (projectId: string, paths?: string[]): Promise<GitStatusResult> =>
+    ipcRenderer.invoke('git:stage', projectId, paths),
+  gitUnstage: (projectId: string, paths?: string[]): Promise<GitStatusResult> =>
+    ipcRenderer.invoke('git:unstage', projectId, paths),
+  gitDiscard: (
+    projectId: string,
+    items: Array<{ path: string; untracked?: boolean }>
+  ): Promise<GitStatusResult> => ipcRenderer.invoke('git:discard', projectId, items),
+  gitCommit: (
+    projectId: string,
+    message: string,
+    options?: { amend?: boolean; push?: boolean }
+  ): Promise<{ output: string; pushed: boolean }> =>
+    ipcRenderer.invoke('git:commit', projectId, message, options),
+  gitFetch: (projectId: string): Promise<string> => ipcRenderer.invoke('git:fetch', projectId),
+  gitPull: (projectId: string): Promise<GitSafeOpResult> => ipcRenderer.invoke('git:pull', projectId),
+  gitPush: (projectId: string): Promise<string> => ipcRenderer.invoke('git:push', projectId),
+  gitListBranches: (projectId: string): Promise<GitBranchInfo[]> =>
+    ipcRenderer.invoke('git:branches', projectId),
+  gitCheckoutBranch: (projectId: string, branchName: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:checkout', projectId, branchName),
+  gitCreateBranch: (projectId: string, newBranchName: string): Promise<string> =>
+    ipcRenderer.invoke('git:create-branch', projectId, newBranchName),
+  gitLog: (projectId: string, limit?: number): Promise<GitCommitSummary[]> =>
+    ipcRenderer.invoke('git:log', projectId, limit),
+  gitCommitFiles: (projectId: string, commitHash: string): Promise<GitCommitFile[]> =>
+    ipcRenderer.invoke('git:commit-files', projectId, commitHash),
+  gitFileDiff: (projectId: string, relPath: string, staged: boolean): Promise<GitDiffResult> =>
+    ipcRenderer.invoke('git:diff', projectId, relPath, staged),
+  gitUploadChangesToSftp: (projectId: string): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('git:upload-changes', projectId),
+  gitUploadCommitToSftp: (projectId: string, commitHash: string): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('git:upload-commit', projectId, commitHash),
+
+  // Window Controls (frameless custom titlebar)
+  windowMinimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+  windowToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('window:toggle-maximize'),
+  windowClose: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+  onWindowMaximized: (cb: (maximized: boolean) => void): Unsubscribe =>
+    subscribe('event:window-maximized', cb),
+
+  // Dialogs
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pick-folder'),
+  pickKeyFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pick-key-file'),
+
+  // Real-time event subscriptions
+  onStatusChange: (cb: (status: ProjectRuntimeStatus) => void): Unsubscribe =>
+    subscribe('event:status-change', cb),
+  onLog: (cb: (entry: SyncLogEntry) => void): Unsubscribe => subscribe('event:log', cb),
+  onQueueUpdate: (
+    cb: (payload: {
+      projectId: string
+      tasks: QueueTaskSnapshot[]
+      badges: Record<string, FileSyncBadge>
+    }) => void
+  ): Unsubscribe => subscribe('event:queue-update', cb),
+  onLocalChanged: (cb: (payload: { projectId: string }) => void): Unsubscribe =>
+    subscribe('event:local-changed', cb),
+  onRemoteChanged: (cb: (payload: { projectId: string; relPath: string }) => void): Unsubscribe =>
+    subscribe('event:remote-changed', cb),
+  onProjectsChanged: (cb: (projects: ProjectConfig[]) => void): Unsubscribe =>
+    subscribe('event:projects-changed', cb)
+}
+
+export type ElectronApi = typeof api
+
+contextBridge.exposeInMainWorld('sftpApi', api)

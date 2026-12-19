@@ -1,0 +1,32 @@
+appId: com.sftptool.autosync
+productName: SFTP Auto-Sync
+directories:
+  buildResources: build
+  output: dist
+files:
+  - "!**/.vscode/*"
+  - "!src/*"
+  - "!tests/*"
+  - "!electron.vite.config.*"
+  - "!tsconfig*.json"
+  - "!vitest.config.*"
+  - "out/**/*"
+  - "package.json"
+asarUnpack:
+  - "resources/**"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SFTP Auto-Sync
+npmRebuild: false

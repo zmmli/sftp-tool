@@ -1,0 +1,488 @@
+import React, { useEffect, useState } from 'react'
+import { CheckCircle2, FolderOpen, KeyRound, Loader2, ShieldAlert, X, XCircle } from 'lucide-react'
+import {
+  DEFAULT_IGNORE_PATTERNS,
+  DEFAULT_SYNC_CONFIG,
+  type ProjectInput,
+  type SftpAuthType
+} from '@shared/types'
+import { useAppStore } from '../store/useAppStore'
+import { IosSwitch } from './IosSwitch'
+
+export const ProjectModal: React.FC = () => {
+  const { projectModalOpen, editingProject, closeProjectModal, saveProject } = useAppStore()
+
+  const [name, setName] = useState('')
+  const [localPath, setLocalPath] = useState('')
+  const [remotePath, setRemotePath] = useState('/var/www/app')
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('22')
+  const [username, setUsername] = useState('root')
+  const [authType, setAuthType] = useState<SftpAuthType>('password')
+  const [secret, setSecret] = useState('')
+  const [privateKeyPath, setPrivateKeyPath] = useState('')
+  const [autoWatch, setAutoWatch] = useState(true)
+  const [debounceMs, setDebounceMs] = useState('350')
+  const [concurrency, setConcurrency] = useState('3')
+  const [burstThreshold, setBurstThreshold] = useState('50')
+  const [deleteRemote, setDeleteRemote] = useState(false)
+  const [useGitignore, setUseGitignore] = useState(true)
+  const [ignoreText, setIgnoreText] = useState(DEFAULT_IGNORE_PATTERNS.join('\n'))
+
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  useEffect(() => {
+    if (!projectModalOpen) return
+    setTestResult(null)
+    setErrorMsg('')
+    if (editingProject) {
+      setName(editingProject.name)
+      setLocalPath(editingProject.localPath)
+      setRemotePath(editingProject.remotePath)
+      setHost(editingProject.sftp.host)
+      setPort(String(editingProject.sftp.port))
+      setUsername(editingProject.sftp.username)
+      setAuthType(editingProject.sftp.authType)
+      setSecret('')
+      setPrivateKeyPath(editingProject.sftp.privateKeyPath ?? '')
+      setAutoWatch(editingProject.sync.autoWatch)
+      setDebounceMs(String(editingProject.sync.debounceMs))
+      setConcurrency(String(editingProject.sync.concurrency))
+      setBurstThreshold(String(editingProject.sync.burstThreshold))
+      setDeleteRemote(editingProject.sync.deleteRemote)
+      setUseGitignore(editingProject.sync.useGitignore)
+      setIgnoreText(editingProject.sync.ignorePatterns.join('\n'))
+    } else {
+      setName('')
+      setLocalPath('')
+      setRemotePath('/var/www/app')
+      setHost('')
+      setPort('22')
+      setUsername('root')
+      setAuthType('password')
+      setSecret('')
+      setPrivateKeyPath('')
+      setAutoWatch(DEFAULT_SYNC_CONFIG.autoWatch)
+      setDebounceMs(String(DEFAULT_SYNC_CONFIG.debounceMs))
+      setConcurrency(String(DEFAULT_SYNC_CONFIG.concurrency))
+      setBurstThreshold(String(DEFAULT_SYNC_CONFIG.burstThreshold))
+      setDeleteRemote(DEFAULT_SYNC_CONFIG.deleteRemote)
+      setUseGitignore(DEFAULT_SYNC_CONFIG.useGitignore)
+      setIgnoreText(DEFAULT_IGNORE_PATTERNS.join('\n'))
+    }
+  }, [projectModalOpen, editingProject])
+
+  if (!projectModalOpen) return null
+
+  const handlePickFolder = async () => {
+    const picked = await window.sftpApi.pickFolder()
+    if (picked) {
+      setLocalPath(picked)
+      if (!name.trim()) {
+        const parts = picked.split(/[\\/]/).filter(Boolean)
+        if (parts.length > 0) setName(parts[parts.length - 1])
+      }
+    }
+  }
+
+  const handlePickKey = async () => {
+    const picked = await window.sftpApi.pickKeyFile()
+    if (picked) setPrivateKeyPath(picked)
+  }
+
+  const handleTest = async () => {
+    if (!host.trim() || !username.trim()) {
+      setTestResult({ ok: false, message: '请先填写主机地址与用户名' })
+      return
+    }
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await window.sftpApi.testConnection(
+        editingProject?.id,
+        {
+          host: host.trim(),
+          port: Number(port) || 22,
+          username: username.trim(),
+          authType,
+          secret: secret || undefined,
+          privateKeyPath: privateKeyPath.trim() || undefined
+        },
+        remotePath.trim() || '/'
+      )
+      setTestResult(res)
+    } catch (err) {
+      setTestResult({ ok: false, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim() || !localPath.trim() || !remotePath.trim() || !host.trim() || !username.trim()) {
+      setErrorMsg('请填写完整的项目名称、本地目录、远程目录及 SFTP 连接信息')
+      return
+    }
+    if (authType === 'privateKey' && !privateKeyPath.trim()) {
+      setErrorMsg('请选择 SSH 私钥文件')
+      return
+    }
+
+    setSaving(true)
+    setErrorMsg('')
+    try {
+      const payload: ProjectInput = {
+        id: editingProject?.id,
+        name: name.trim(),
+        localPath: localPath.trim(),
+        remotePath: remotePath.trim(),
+        sftp: {
+          host: host.trim(),
+          port: Number(port) || 22,
+          username: username.trim(),
+          authType,
+          secret: secret || undefined,
+          hasSecret: editingProject?.sftp.hasSecret,
+          privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
+        },
+        sync: {
+          autoWatch,
+          debounceMs: Math.max(100, Number(debounceMs) || 350),
+          concurrency: Math.min(10, Math.max(1, Number(concurrency) || 3)),
+          burstThreshold: Math.max(10, Number(burstThreshold) || 50),
+          deleteRemote,
+          useGitignore,
+          ignorePatterns: ignoreText
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+        }
+      }
+      await saveProject(payload)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const inputCls =
+    'w-full px-3 py-2 rounded-xl bg-ios-bg border border-ios-border text-ios-label placeholder:text-ios-tertiary focus:outline-none focus:ring-2 focus:ring-ios-blue/40 focus:border-ios-blue transition'
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="bg-ios-bg border border-ios-border rounded-3xl shadow-ios-float w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+        {/* iOS Sheet Header */}
+        <div className="px-6 py-4 ios-glass border-b border-ios-border flex items-center justify-between shrink-0">
+          <h2 className="text-[15px] font-semibold text-ios-label">
+            {editingProject ? `编辑项目 · ${editingProject.name}` : '新建 SFTP 同步项目'}
+          </h2>
+          <button
+            onClick={closeProjectModal}
+            className="w-7 h-7 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label flex items-center justify-center transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-5 text-xs">
+          {/* Group 1: Project paths */}
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
+              项目目录映射
+            </h3>
+            <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3 shadow-ios-card">
+              <div>
+                <label className="block text-ios-secondary font-medium mb-1">项目名称</label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如：my-ai-backend"
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className="block text-ios-secondary font-medium mb-1">本地项目根目录</label>
+                <div className="flex gap-2">
+                  <input
+                    value={localPath}
+                    onChange={(e) => setLocalPath(e.target.value)}
+                    placeholder="例如：D:\work\my-project"
+                    className={`${inputCls} flex-1 font-mono`}
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePickFolder}
+                    className="px-3.5 py-2 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-ios-blue" />
+                    选择目录
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-ios-secondary font-medium mb-1">远程 SFTP 目标目录</label>
+                <input
+                  value={remotePath}
+                  onChange={(e) => setRemotePath(e.target.value)}
+                  placeholder="例如：/var/www/my-project"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Group 2: SFTP connection */}
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
+              SFTP 连接（Windows DPAPI 本地加密保存）
+            </h3>
+            <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3.5 shadow-ios-card">
+              <div className="grid grid-cols-12 gap-3">
+                <div className="col-span-6">
+                  <label className="block text-ios-secondary font-medium mb-1">服务器地址</label>
+                  <input
+                    value={host}
+                    onChange={(e) => setHost(e.target.value)}
+                    placeholder="192.168.1.100 或 example.com"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-ios-secondary font-medium mb-1">端口</label>
+                  <input
+                    type="number"
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div className="col-span-4">
+                  <label className="block text-ios-secondary font-medium mb-1">用户名</label>
+                  <input
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="root / ubuntu"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+              </div>
+
+              {/* iOS Segmented Auth Switcher */}
+              <div className="inline-flex p-0.5 rounded-xl bg-ios-fill">
+                <button
+                  type="button"
+                  onClick={() => setAuthType('password')}
+                  className={`px-4 py-1.5 rounded-[10px] text-xs font-medium transition ${
+                    authType === 'password'
+                      ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                      : 'text-ios-secondary'
+                  }`}
+                >
+                  密码认证
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthType('privateKey')}
+                  className={`px-4 py-1.5 rounded-[10px] text-xs font-medium transition ${
+                    authType === 'privateKey'
+                      ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                      : 'text-ios-secondary'
+                  }`}
+                >
+                  SSH 私钥认证
+                </button>
+              </div>
+
+              {authType === 'privateKey' && (
+                <div>
+                  <label className="block text-ios-secondary font-medium mb-1">SSH 私钥文件</label>
+                  <div className="flex gap-2">
+                    <input
+                      value={privateKeyPath}
+                      onChange={(e) => setPrivateKeyPath(e.target.value)}
+                      placeholder="例如：C:\Users\Administrator\.ssh\id_ed25519"
+                      className={`${inputCls} flex-1 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handlePickKey}
+                      className="px-3.5 py-2 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-ios-blue" />
+                      选择私钥
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-ios-secondary font-medium mb-1">
+                  {authType === 'password' ? '登录密码' : '私钥口令 Passphrase（可选）'}
+                </label>
+                <input
+                  type="password"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={
+                    editingProject?.sftp.hasSecret
+                      ? '已加密保存，留空则沿用原凭证'
+                      : authType === 'password'
+                        ? '输入 SFTP 密码'
+                        : '无口令可留空'
+                  }
+                  className={inputCls}
+                />
+              </div>
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleTest}
+                  disabled={testing}
+                  className="px-4 py-1.5 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 transition"
+                >
+                  {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  测试连接
+                </button>
+                {testResult && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                      testResult.ok ? 'text-[#1e8e3e] dark:text-[#30d158]' : 'text-ios-red'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <XCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{testResult.message}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Group 3: AI Sync & Safety */}
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
+              AI 外部修改监听与安全策略
+            </h3>
+            <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-4 shadow-ios-card">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-ios-secondary font-medium mb-1">防抖合并 (ms)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    value={debounceMs}
+                    onChange={(e) => setDebounceMs(e.target.value)}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-ios-secondary font-medium mb-1">上传并发数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={concurrency}
+                    onChange={(e) => setConcurrency(e.target.value)}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-ios-secondary font-medium mb-1">熔断阈值（个/2s）</label>
+                  <input
+                    type="number"
+                    min={10}
+                    value={burstThreshold}
+                    onChange={(e) => setBurstThreshold(e.target.value)}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+              </div>
+
+              <div className="divide-y divide-ios-border rounded-xl bg-ios-bg border border-ios-border px-3.5">
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-ios-label">连接后自动开启本地外部监听</div>
+                    <div className="text-[11px] text-ios-tertiary">
+                      AI 工具或外部编辑器改完文件立即推送到服务器
+                    </div>
+                  </div>
+                  <IosSwitch size="sm" checked={autoWatch} onChange={setAutoWatch} />
+                </div>
+
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-ios-label">自动读取项目 .gitignore</div>
+                    <div className="text-[11px] text-ios-tertiary">
+                      自动跳过版本库忽略的依赖与构建产物，并支持热重载
+                    </div>
+                  </div>
+                  <IosSwitch size="sm" checked={useGitignore} onChange={setUseGitignore} />
+                </div>
+
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-ios-label inline-flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5 text-ios-orange" />
+                      本地删除时同步删除远程文件
+                    </div>
+                    <div className="text-[11px] text-ios-tertiary">
+                      默认关闭（安全模式），防止 AI 重构删文件误删线上文件
+                    </div>
+                  </div>
+                  <IosSwitch size="sm" checked={deleteRemote} onChange={setDeleteRemote} />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-ios-secondary font-medium mb-1">
+                  自定义忽略规则（每行一条，支持 gitignore 语法）
+                </label>
+                <textarea
+                  rows={4}
+                  value={ignoreText}
+                  onChange={(e) => setIgnoreText(e.target.value)}
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </div>
+            </div>
+          </section>
+
+          {errorMsg && (
+            <div className="text-ios-red bg-ios-red/12 border border-ios-red/25 rounded-2xl px-4 py-2.5 font-medium">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={closeProjectModal}
+              className="px-5 py-2 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-ios-label font-medium transition"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-6 py-2 rounded-full bg-ios-blue hover:brightness-110 text-white font-medium shadow-sm inline-flex items-center gap-1.5 transition"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {editingProject ? '保存修改' : '创建项目'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

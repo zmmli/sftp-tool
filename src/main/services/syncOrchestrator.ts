@@ -1,0 +1,765 @@
+import crypto from 'crypto'
+import { EventEmitter } from 'events'
+import fs from 'fs'
+import type {
+  AppSettings,
+  FileDiffResult,
+  FileSyncBadge,
+  FileTreeNode,
+  FullSyncDiffItem,
+  GitBranchInfo,
+  GitCommitFile,
+  GitCommitSummary,
+  GitDiffResult,
+  GitSafeOpResult,
+  GitStatusResult,
+  ProjectConfig,
+  ProjectInput,
+  ProjectRuntimeStatus,
+  QueueTaskSnapshot,
+  SftpConnectionConfig,
+  SyncLogEntry
+} from '../../shared/types'
+import { compareLocalAndRemoteFile } from './diffService'
+import { GitService } from './gitService'
+import { IgnoreEngine } from './ignoreEngine'
+import { collectLocalFilesRecursive, listLocalDir } from './localFiles'
+import { resolveLocalPath } from './pathUtils'
+import type { ProjectStore } from './projectStore'
+import { SftpManager } from './sftpManager'
+import { UploadQueue } from './uploadQueue'
+import { WatchEngine } from './watchEngine'
+
+interface ProjectRuntime {
+  ignoreEngine: IgnoreEngine
+  queue: UploadQueue
+  watcher: WatchEngine
+  logs: SyncLogEntry[]
+}
+
+const MAX_LOGS_PER_PROJECT = 500
+
+export class SyncOrchestrator extends EventEmitter {
+  private store: ProjectStore
+  private sftp: SftpManager
+  private git: GitService
+  private runtimes = new Map<string, ProjectRuntime>()
+
+  constructor(store: ProjectStore, sftp?: SftpManager, git?: GitService) {
+    super()
+    this.store = store
+    this.sftp = sftp ?? new SftpManager()
+    this.git = git ?? new GitService()
+
+    this.sftp.on('connection-change', ({ projectId, state, error }) => {
+      this.emitStatus(projectId)
+      if (state === 'reconnecting' && error) {
+        this.pushLog(projectId, {
+          direction: 'system',
+          level: 'warn',
+          message: error
+        })
+      } else if (state === 'connected') {
+        this.pushLog(projectId, {
+          direction: 'system',
+          level: 'success',
+          message: 'SFTP 已连接'
+        })
+      } else if (state === 'error' && error) {
+        this.pushLog(projectId, {
+          direction: 'system',
+          level: 'error',
+          message: `SFTP 连接错误: ${error}`,
+          error
+        })
+      }
+    })
+
+    this.sftp.on('reconnected', ({ projectId }) => {
+      const rt = this.runtimes.get(projectId)
+      if (rt) {
+        rt.queue.onReconnected()
+      }
+    })
+
+    this.sftp.on('reconnect-exhausted', ({ projectId, error }) => {
+      const proj = this.store.getProjectPublic(projectId)
+      this.emit('notify-error', {
+        title: `SFTP 重连失败 - ${proj?.name ?? projectId}`,
+        body: error
+      })
+    })
+  }
+
+  private ensureRuntime(project: ProjectConfig): ProjectRuntime {
+    let rt = this.runtimes.get(project.id)
+    if (rt) {
+      rt.ignoreEngine.updateConfig(
+        project.localPath,
+        project.sync.useGitignore,
+        project.sync.ignorePatterns
+      )
+      rt.queue.updateProject(project)
+      rt.watcher.updateProject(project)
+      return rt
+    }
+
+    const ignoreEngine = new IgnoreEngine(
+      project.localPath,
+      project.sync.useGitignore,
+      project.sync.ignorePatterns
+    )
+    const queue = new UploadQueue(project, this.sftp)
+    const watcher = new WatchEngine(project, ignoreEngine, queue)
+    rt = { ignoreEngine, queue, watcher, logs: [] }
+
+    queue.on('log', (entry: SyncLogEntry) => this.recordLog(entry))
+    queue.on('update', (payload) => {
+      this.emit('queue-update', payload)
+      this.emitStatus(project.id)
+    })
+    queue.on('remote-changed', (payload) => this.emit('remote-changed', payload))
+    queue.on('task-error', ({ projectName, relPath, error }) => {
+      if (this.store.getSettings().notifyOnError) {
+        this.emit('notify-error', {
+          title: `同步失败 - ${projectName}`,
+          body: `${relPath}: ${error}`
+        })
+      }
+    })
+
+    watcher.on('log', (entry: SyncLogEntry) => this.recordLog(entry))
+    watcher.on('watch-change', () => this.emitStatus(project.id))
+    watcher.on('local-changed', (payload) => this.emit('local-changed', payload))
+
+    this.runtimes.set(project.id, rt)
+    return rt
+  }
+
+  private recordLog(entry: SyncLogEntry): void {
+    const rt = this.runtimes.get(entry.projectId)
+    if (rt) {
+      rt.logs.push(entry)
+      if (rt.logs.length > MAX_LOGS_PER_PROJECT) {
+        rt.logs.splice(0, rt.logs.length - MAX_LOGS_PER_PROJECT)
+      }
+    }
+    this.emit('log', entry)
+  }
+
+  private pushLog(
+    projectId: string,
+    partial: Omit<SyncLogEntry, 'id' | 'projectId' | 'timestamp'>
+  ): void {
+    this.recordLog({
+      id: crypto.randomUUID(),
+      projectId,
+      timestamp: new Date().toISOString(),
+      ...partial
+    })
+  }
+
+  private requireProjectWithSecret(projectId: string): ProjectConfig {
+    const project = this.store.getProjectWithSecret(projectId)
+    if (!project) {
+      throw new Error(`项目不存在: ${projectId}`)
+    }
+    return project
+  }
+
+  public listProjects(): ProjectConfig[] {
+    return this.store.listProjects()
+  }
+
+  public saveProject(input: ProjectInput): ProjectConfig {
+    const saved = this.store.saveProject(input)
+    const withSecret = this.store.getProjectWithSecret(saved.id)
+    if (withSecret && this.runtimes.has(saved.id)) {
+      this.ensureRuntime(withSecret)
+    }
+    this.emit('projects-changed', this.store.listProjects())
+    this.emitStatus(saved.id)
+    return saved
+  }
+
+  public async deleteProject(projectId: string): Promise<boolean> {
+    await this.disconnectProject(projectId)
+    this.runtimes.delete(projectId)
+    const deleted = this.store.deleteProject(projectId)
+    this.emit('projects-changed', this.store.listProjects())
+    return deleted
+  }
+
+  public getSettings(): AppSettings {
+    return this.store.getSettings()
+  }
+
+  public saveSettings(patch: Partial<AppSettings>): AppSettings {
+    const settings = this.store.saveSettings(patch)
+    this.emit('settings-changed', settings)
+    return settings
+  }
+
+  public async testConnection(
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    remotePath: string
+  ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
+    const effectiveSftp: SftpConnectionConfig = { ...sftp }
+    // Reuse stored encrypted secret if editing an existing project without retyping password
+    if (!effectiveSftp.secret && projectId) {
+      const existing = this.store.getProjectWithSecret(projectId)
+      if (existing?.sftp.secret) {
+        effectiveSftp.secret = existing.sftp.secret
+      }
+    }
+    return this.sftp.testConnection(effectiveSftp, remotePath)
+  }
+
+  public getRuntimeStatus(projectId: string): ProjectRuntimeStatus {
+    const conn = this.sftp.getState(projectId)
+    const rt = this.runtimes.get(projectId)
+    const q = rt?.queue.getStatus() ?? {
+      paused: false,
+      burstPaused: false,
+      burstPendingCount: 0,
+      pendingCount: 0,
+      activeCount: 0,
+      failedCount: 0,
+      lastSyncAt: undefined
+    }
+    return {
+      projectId,
+      connectionState: conn.state,
+      connectionError: conn.error,
+      watching: rt?.watcher.isWatching() ?? false,
+      ...q
+    }
+  }
+
+  public getAllRuntimeStatuses(): Record<string, ProjectRuntimeStatus> {
+    const result: Record<string, ProjectRuntimeStatus> = {}
+    for (const proj of this.store.listProjects()) {
+      result[proj.id] = this.getRuntimeStatus(proj.id)
+    }
+    return result
+  }
+
+  private emitStatus(projectId: string): void {
+    const status = this.getRuntimeStatus(projectId)
+    this.emit('status-change', status)
+    this.emit('tray-refresh')
+  }
+
+  public async connectProject(projectId: string): Promise<ProjectRuntimeStatus> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    await this.sftp.connect(project)
+    if (project.sync.autoWatch && !rt.watcher.isWatching()) {
+      await rt.watcher.start()
+    }
+    rt.queue.drain()
+    const status = this.getRuntimeStatus(projectId)
+    this.emitStatus(projectId)
+    return status
+  }
+
+  public async disconnectProject(projectId: string): Promise<ProjectRuntimeStatus> {
+    const rt = this.runtimes.get(projectId)
+    if (rt) {
+      await rt.watcher.stop()
+    }
+    await this.sftp.disconnect(projectId)
+    const status = this.getRuntimeStatus(projectId)
+    this.emitStatus(projectId)
+    return status
+  }
+
+  public async setWatchEnabled(projectId: string, enabled: boolean): Promise<ProjectRuntimeStatus> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    if (enabled) {
+      if (this.sftp.getState(projectId).state !== 'connected') {
+        await this.sftp.connect(project)
+      }
+      await rt.watcher.start()
+    } else {
+      await rt.watcher.stop()
+    }
+    const status = this.getRuntimeStatus(projectId)
+    this.emitStatus(projectId)
+    return status
+  }
+
+  public setPaused(projectId: string, paused: boolean): ProjectRuntimeStatus {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    rt.queue.setPaused(paused)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: paused ? '已暂停自动上传队列' : '已恢复自动上传队列'
+    })
+    const status = this.getRuntimeStatus(projectId)
+    this.emitStatus(projectId)
+    return status
+  }
+
+  public setAllPaused(paused: boolean): void {
+    for (const proj of this.store.listProjects()) {
+      if (this.runtimes.has(proj.id)) {
+        this.setPaused(proj.id, paused)
+      }
+    }
+  }
+
+  public resolveBurst(projectId: string, decision: 'continue' | 'discard'): ProjectRuntimeStatus {
+    const rt = this.runtimes.get(projectId)
+    if (rt) {
+      rt.queue.resolveBurst(decision)
+    }
+    return this.getRuntimeStatus(projectId)
+  }
+
+  public async listLocalDir(projectId: string, relDir = ''): Promise<FileTreeNode[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    return listLocalDir(project.localPath, relDir, rt.ignoreEngine, rt.queue.getFileBadges())
+  }
+
+  public async listRemoteDir(projectId: string, relDir = ''): Promise<FileTreeNode[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    this.ensureRuntime(project)
+    return this.sftp.listRemoteDir(project, relDir)
+  }
+
+  public async uploadPaths(
+    projectId: string,
+    relPaths: string[],
+    force = true
+  ): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+
+    const filesToUpload = new Set<string>()
+    for (const rel of relPaths) {
+      const collected = await collectLocalFilesRecursive(project.localPath, rel, rt.ignoreEngine)
+      for (const f of collected) {
+        filesToUpload.add(f)
+      }
+    }
+
+    for (const f of filesToUpload) {
+      rt.queue.enqueue(f, 'upload', { force, bypassBurstCheck: true })
+    }
+
+    return { queuedCount: filesToUpload.size }
+  }
+
+  public async downloadFile(projectId: string, relPath: string): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    rt.watcher.suppressPath(relPath, 3000)
+    const res = await this.sftp.downloadFile(project, relPath)
+    rt.queue.invalidateHash(relPath)
+    this.pushLog(projectId, {
+      direction: 'download',
+      level: 'success',
+      relPath,
+      size: res.size,
+      durationMs: res.durationMs,
+      message: `已从远程拉取到本地`
+    })
+    this.emit('local-changed', { projectId })
+  }
+
+  public async deleteRemote(
+    projectId: string,
+    relPath: string,
+    isDirectory: boolean
+  ): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    await this.sftp.deleteRemotePath(project, relPath, isDirectory)
+    rt.queue.invalidateHash(relPath)
+    rt.queue.clearBadge(relPath)
+    this.pushLog(projectId, {
+      direction: 'delete',
+      level: 'warn',
+      relPath,
+      message: `已手动删除远程${isDirectory ? '目录' : '文件'}`
+    })
+    this.emit('remote-changed', { projectId, relPath })
+  }
+
+  public async mkdirRemote(projectId: string, relDir: string): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.sftp.mkdirRemote(project, relDir)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      relPath: relDir,
+      message: `已新建远程目录`
+    })
+    this.emit('remote-changed', { projectId, relPath: relDir })
+  }
+
+  public async renameRemote(
+    projectId: string,
+    oldRelPath: string,
+    newRelPath: string
+  ): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.sftp.renameRemote(project, oldRelPath, newRelPath)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      relPath: newRelPath,
+      message: `已将远程 ${oldRelPath} 重命名为 ${newRelPath}`
+    })
+    this.emit('remote-changed', { projectId, relPath: newRelPath })
+  }
+
+  public async compareFile(projectId: string, relPath: string): Promise<FileDiffResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return compareLocalAndRemoteFile(project, relPath, this.sftp)
+  }
+
+  public async scanFullSyncDiff(projectId: string): Promise<FullSyncDiffItem[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    return this.sftp.scanFullSyncDiff(project, rt.ignoreEngine)
+  }
+
+  public addIgnorePattern(projectId: string, pattern: string): ProjectConfig {
+    const project = this.requireProjectWithSecret(projectId)
+    const trimmed = pattern.trim()
+    const patterns = [...project.sync.ignorePatterns]
+    if (trimmed && !patterns.includes(trimmed)) {
+      patterns.push(trimmed)
+    }
+    return this.saveProject({
+      id: project.id,
+      name: project.name,
+      localPath: project.localPath,
+      remotePath: project.remotePath,
+      sftp: {
+        host: project.sftp.host,
+        port: project.sftp.port,
+        username: project.sftp.username,
+        authType: project.sftp.authType,
+        privateKeyPath: project.sftp.privateKeyPath,
+        hasSecret: project.sftp.hasSecret
+      },
+      sync: {
+        ...project.sync,
+        ignorePatterns: patterns
+      }
+    })
+  }
+
+  public getLogs(projectId: string): SyncLogEntry[] {
+    return [...(this.runtimes.get(projectId)?.logs ?? [])]
+  }
+
+  public clearLogs(projectId: string): void {
+    const rt = this.runtimes.get(projectId)
+    if (rt) {
+      rt.logs = []
+    }
+  }
+
+  public getQueue(projectId: string): QueueTaskSnapshot[] {
+    return this.runtimes.get(projectId)?.queue.getTasksSnapshot() ?? []
+  }
+
+  public getFileBadges(projectId: string): Record<string, FileSyncBadge> {
+    return this.runtimes.get(projectId)?.queue.getFileBadges() ?? {}
+  }
+
+  public retryFailed(projectId: string, taskId?: string): void {
+    this.runtimes.get(projectId)?.queue.retryFailed(taskId)
+  }
+
+  public clearFailed(projectId: string): void {
+    this.runtimes.get(projectId)?.queue.clearFailed()
+  }
+
+  // ==================== Git Operations ====================
+
+  private autoPauseSftpBeforeGitOp(projectId: string, opName: string): boolean {
+    const rt = this.runtimes.get(projectId)
+    if (!rt) return false
+    const status = this.getRuntimeStatus(projectId)
+    if (status.watching && !status.paused) {
+      rt.queue.setPaused(true)
+      this.pushLog(projectId, {
+        direction: 'system',
+        level: 'warn',
+        message: `执行 ${opName} 前已自动暂停 SFTP 上传（防切分支/拉取误刷服务器）`
+      })
+      this.emitStatus(projectId)
+      return true
+    }
+    return false
+  }
+
+  public async gitStatus(projectId: string): Promise<GitStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getStatus(project.localPath)
+  }
+
+  public async gitInit(projectId: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const msg = await this.git.initRepo(project.localPath)
+    this.pushLog(projectId, { direction: 'system', level: 'success', message: `Git: ${msg}` })
+    return msg
+  }
+
+  public async gitStage(projectId: string, paths?: string[]): Promise<GitStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.git.stage(project.localPath, paths)
+    return this.git.getStatus(project.localPath)
+  }
+
+  public async gitUnstage(projectId: string, paths?: string[]): Promise<GitStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.git.unstage(project.localPath, paths)
+    return this.git.getStatus(project.localPath)
+  }
+
+  public async gitDiscard(
+    projectId: string,
+    items: Array<{ path: string; untracked?: boolean }>
+  ): Promise<GitStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.git.discard(project.localPath, items)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'warn',
+      message: `Git: 已放弃 ${items.length} 个文件的本地修改`
+    })
+    this.emit('local-changed', { projectId })
+    return this.git.getStatus(project.localPath)
+  }
+
+  public async gitCommit(
+    projectId: string,
+    message: string,
+    options?: { amend?: boolean; push?: boolean }
+  ): Promise<{ output: string; pushed: boolean }> {
+    const project = this.requireProjectWithSecret(projectId)
+    const commitOut = await this.git.commit(project.localPath, message, { amend: options?.amend })
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `Git 提交成功: ${message.trim().split(/\r?\n/)[0]}`
+    })
+
+    let pushed = false
+    let output = commitOut
+    if (options?.push) {
+      const pushOut = await this.git.push(project.localPath)
+      pushed = true
+      output = `${commitOut}\n${pushOut}`.trim()
+      this.pushLog(projectId, {
+        direction: 'system',
+        level: 'success',
+        message: 'Git 已推送到远程仓库'
+      })
+    }
+    return { output, pushed }
+  }
+
+  public async gitFetch(projectId: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.fetch(project.localPath)
+    this.pushLog(projectId, { direction: 'system', level: 'info', message: 'Git Fetch 完成' })
+    return out
+  }
+
+  public async gitPush(projectId: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.push(project.localPath)
+    this.pushLog(projectId, { direction: 'system', level: 'success', message: 'Git Push 推送成功' })
+    return out
+  }
+
+  public async gitPull(projectId: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'Git Pull')
+    const output = await this.git.pull(project.localPath)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `Git Pull 完成`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? 'Git Pull 完成（SFTP 已自动暂停以防误刷，可一键恢复监听或同步差异）'
+        : 'Git Pull 完成'
+    }
+  }
+
+  public async gitListBranches(projectId: string): Promise<GitBranchInfo[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.listBranches(project.localPath)
+  }
+
+  public async gitCheckoutBranch(projectId: string, branchName: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `切换分支 ${branchName}`)
+    const output = await this.git.checkoutBranch(project.localPath, branchName)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git 已切换到分支 ${branchName}`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? `已切换到分支 ${branchName}（SFTP 已自动暂停以防误刷）`
+        : `已切换到分支 ${branchName}`
+    }
+  }
+
+  public async gitCreateBranch(projectId: string, newBranchName: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.createBranch(project.localPath, newBranchName)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `Git 已创建并切换到新分支 ${newBranchName}`
+    })
+    return out
+  }
+
+  public async gitLog(projectId: string, limit = 50): Promise<GitCommitSummary[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getLog(project.localPath, limit)
+  }
+
+  public async gitCommitFiles(projectId: string, commitHash: string): Promise<GitCommitFile[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getCommitFiles(project.localPath, commitHash)
+  }
+
+  public async gitFileDiff(
+    projectId: string,
+    relPath: string,
+    staged: boolean
+  ): Promise<GitDiffResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getFileDiff(project.localPath, relPath, staged)
+  }
+
+  public async gitUploadChangesToSftp(projectId: string): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    const status = await this.git.getStatus(project.localPath)
+    if (!status.isRepo) {
+      throw new Error('当前项目不是 Git 仓库')
+    }
+
+    const candidates = new Set<string>()
+    for (const item of [...status.staged, ...status.unstaged]) {
+      if (item.deleted) continue
+      if (rt.ignoreEngine.isIgnored(item.path, false)) continue
+      try {
+        const abs = resolveLocalPath(project.localPath, item.path)
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          candidates.add(item.path)
+        }
+      } catch {
+        // skip invalid
+      }
+    }
+
+    if (candidates.size === 0) {
+      return { queuedCount: 0 }
+    }
+
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+
+    // If queue was paused, unpause so user-initiated upload runs right away
+    if (rt.queue.getStatus().paused) {
+      rt.queue.setPaused(false)
+    }
+
+    for (const rel of candidates) {
+      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
+    }
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git → SFTP：已将 ${candidates.size} 个 Git 变更文件加入上传队列`
+    })
+
+    return { queuedCount: candidates.size }
+  }
+
+  public async gitUploadCommitToSftp(
+    projectId: string,
+    commitHash: string
+  ): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    const files = await this.git.getCommitFiles(project.localPath, commitHash)
+
+    const candidates = new Set<string>()
+    for (const f of files) {
+      if (f.status === 'D') continue
+      if (rt.ignoreEngine.isIgnored(f.path, false)) continue
+      try {
+        const abs = resolveLocalPath(project.localPath, f.path)
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          candidates.add(f.path)
+        }
+      } catch {
+        // skip missing files
+      }
+    }
+
+    if (candidates.size === 0) {
+      return { queuedCount: 0 }
+    }
+
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+    if (rt.queue.getStatus().paused) {
+      rt.queue.setPaused(false)
+    }
+
+    for (const rel of candidates) {
+      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
+    }
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git Commit (${commitHash.slice(0, 7)}) → SFTP：已将 ${candidates.size} 个文件加入上传队列`
+    })
+
+    return { queuedCount: candidates.size }
+  }
+
+  public async shutdown(): Promise<void> {
+    const stops = Array.from(this.runtimes.values()).map((rt) => rt.watcher.stop())
+    await Promise.allSettled(stops)
+    await this.sftp.disconnectAll()
+  }
+}
