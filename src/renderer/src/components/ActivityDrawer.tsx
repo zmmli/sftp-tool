@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,12 +8,16 @@ import {
   Filter,
   Info,
   ListChecks,
+  Maximize2,
+  Minimize2,
   RotateCcw,
+  Search,
   Terminal,
   Trash2,
-  Upload
+  Upload,
+  X
 } from 'lucide-react'
-import type { ProjectConfig } from '@shared/types'
+import type { ProjectConfig, SyncLogLevel } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatBytes, formatTime } from '../utils/format'
 
@@ -35,22 +39,52 @@ export const ActivityDrawer: React.FC<ActivityDrawerProps> = ({ project }) => {
 
   const [tab, setTab] = useState<DrawerTab>('logs')
   const [collapsed, setCollapsed] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [logLevelFilter, setLogLevelFilter] = useState<'all' | SyncLogLevel>('all')
+  const [logSearch, setLogSearch] = useState('')
   const logEndRef = useRef<HTMLDivElement | null>(null)
 
   const logs = project ? (logsByProject[project.id] ?? []) : []
   const queue = project ? (queueByProject[project.id] ?? []) : []
   const failedCount = queue.filter((t) => t.status === 'failed').length
 
+  const logCounts = useMemo(() => {
+    let error = 0
+    let warn = 0
+    let success = 0
+    let info = 0
+    for (const l of logs) {
+      if (l.level === 'error') error++
+      else if (l.level === 'warn') warn++
+      else if (l.level === 'success') success++
+      else info++
+    }
+    return { all: logs.length, error, warn, success, info }
+  }, [logs])
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase()
+    return logs.filter((entry) => {
+      if (logLevelFilter !== 'all' && entry.level !== logLevelFilter) return false
+      if (!q) return true
+      return (
+        (entry.relPath ?? '').toLowerCase().includes(q) ||
+        entry.message.toLowerCase().includes(q) ||
+        (entry.error ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [logs, logLevelFilter, logSearch])
+
   useEffect(() => {
-    if (!collapsed && tab === 'logs') {
+    if (!collapsed && tab === 'logs' && logLevelFilter === 'all' && !logSearch.trim()) {
       logEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [logs.length, collapsed, tab])
+  }, [logs.length, collapsed, tab, logLevelFilter, logSearch])
 
   return (
     <section
       className={`shrink-0 rounded-2xl bg-ios-card border border-ios-border shadow-ios-card flex flex-col overflow-hidden transition-all duration-200 ${
-        collapsed ? 'h-11' : 'h-52'
+        collapsed ? 'h-11' : expanded ? 'h-[62vh]' : 'h-52'
       }`}
     >
       {/* iOS Segmented Control Header */}
@@ -109,7 +143,7 @@ export const ActivityDrawer: React.FC<ActivityDrawerProps> = ({ project }) => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {project && tab === 'logs' && !collapsed && (
             <button
               onClick={() => void clearLogs(project.id)}
@@ -136,8 +170,37 @@ export const ActivityDrawer: React.FC<ActivityDrawerProps> = ({ project }) => {
               </button>
             </>
           )}
+          {!collapsed && (
+            <button
+              onClick={() => setExpanded((v) => !v)}
+              className={`text-xs inline-flex items-center gap-1 px-2.5 py-1 rounded-full transition ${
+                expanded
+                  ? 'bg-ios-blue/12 text-ios-blue hover:bg-ios-blue/20 font-medium'
+                  : 'text-ios-secondary hover:text-ios-label hover:bg-ios-fill'
+              }`}
+              title={expanded ? '还原底部面板高度' : '放大底部面板以查看更多日志'}
+            >
+              {expanded ? (
+                <>
+                  <Minimize2 className="w-3 h-3" />
+                  还原
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3 h-3" />
+                  放大
+                </>
+              )}
+            </button>
+          )}
           <button
-            onClick={() => setCollapsed((v) => !v)}
+            onClick={() => {
+              setCollapsed((v) => {
+                const next = !v
+                if (next) setExpanded(false)
+                return next
+              })
+            }}
             className="w-7 h-7 rounded-full hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition"
             title={collapsed ? '展开底部面板' : '收起底部面板'}
           >
@@ -145,6 +208,77 @@ export const ActivityDrawer: React.FC<ActivityDrawerProps> = ({ project }) => {
           </button>
         </div>
       </div>
+
+      {/* Log Filter & Search Sub-Bar */}
+      {!collapsed && project && tab === 'logs' && (
+        <div className="px-3.5 py-1.5 border-b border-ios-border bg-ios-bg/45 flex items-center justify-between gap-2 flex-wrap shrink-0 select-none">
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                { id: 'all', label: '全部', count: logCounts.all, activeCls: 'bg-ios-card text-ios-label shadow-ios-pill' },
+                { id: 'success', label: '成功', count: logCounts.success, activeCls: 'bg-ios-green/15 text-[#1e8e3e] dark:text-[#30d158] font-medium' },
+                { id: 'error', label: '错误', count: logCounts.error, activeCls: 'bg-ios-red/15 text-ios-red font-medium' },
+                { id: 'warn', label: '警告', count: logCounts.warn, activeCls: 'bg-ios-orange/15 text-[#c96a00] dark:text-[#ff9f0a] font-medium' },
+                { id: 'info', label: '信息', count: logCounts.info, activeCls: 'bg-ios-blue/15 text-ios-blue font-medium' }
+              ] as const
+            ).map((opt) => {
+              const active = logLevelFilter === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setLogLevelFilter(opt.id)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] transition ${
+                    active ? opt.activeCls : 'text-ios-secondary hover:text-ios-label hover:bg-ios-fill'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {opt.count > 0 && (
+                    <span
+                      className={`text-[10px] font-mono ${
+                        opt.id === 'error' && !active
+                          ? 'text-ios-red font-semibold'
+                          : opt.id === 'warn' && !active
+                            ? 'text-[#c96a00] dark:text-[#ff9f0a]'
+                            : 'opacity-70'
+                      }`}
+                    >
+                      {opt.count}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {(logLevelFilter !== 'all' || logSearch.trim()) && (
+              <span className="text-[11px] text-ios-tertiary">
+                匹配 {filteredLogs.length} / {logs.length} 条
+              </span>
+            )}
+            <div className="relative w-52">
+              <Search className="w-3 h-3 text-ios-tertiary absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="搜索路径、消息或错误..."
+                className="w-full pl-7 pr-6 py-0.5 text-[11px] rounded-full bg-ios-card border border-ios-border text-ios-label placeholder:text-ios-tertiary focus:outline-none focus:ring-2 focus:ring-ios-blue/40"
+              />
+              {logSearch && (
+                <button
+                  type="button"
+                  onClick={() => setLogSearch('')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-ios-fill text-ios-tertiary hover:text-ios-label"
+                  title="清空搜索"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Content */}
       {!collapsed && (
@@ -156,9 +290,23 @@ export const ActivityDrawer: React.FC<ActivityDrawerProps> = ({ project }) => {
               <div className="text-ios-tertiary py-6 text-center font-sans">
                 暂无同步记录。连接并开启监听后，AI 或编辑器修改本地文件将自动同步并记录在此。
               </div>
+            ) : filteredLogs.length === 0 ? (
+              <div className="text-ios-tertiary py-6 text-center font-sans space-y-2">
+                <div>当前筛选条件下暂无匹配的日志记录</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogLevelFilter('all')
+                    setLogSearch('')
+                  }}
+                  className="px-3 py-1 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-ios-label text-xs"
+                >
+                  重置筛选
+                </button>
+              </div>
             ) : (
               <div className="space-y-1">
-                {logs.map((entry) => {
+                {filteredLogs.map((entry) => {
                   const icon =
                     entry.level === 'error' ? (
                       <AlertCircle className="w-3.5 h-3.5 text-ios-red shrink-0" />

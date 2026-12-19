@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -31,7 +31,12 @@ import type {
   ProjectRuntimeStatus
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { SideBySideDiffViewer } from './DiffViewer'
 import { IosSwitch } from './IosSwitch'
+
+type SelectedDiffTarget =
+  | { kind: 'worktree'; path: string; staged: boolean }
+  | { kind: 'commit'; commitHash: string; shortHash: string; path: string; oldPath?: string; status: string }
 
 interface GitWorkspaceProps {
   project: ProjectConfig
@@ -77,8 +82,8 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   const [branches, setBranches] = useState<GitBranchInfo[]>([])
   const [newBranchName, setNewBranchName] = useState('')
 
-  // Selected diff
-  const [selectedFile, setSelectedFile] = useState<{ path: string; staged: boolean } | null>(null)
+  // Selected diff (either working tree / staged, or a file from commit history)
+  const [selectedFile, setSelectedFile] = useState<SelectedDiffTarget | null>(null)
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
   const [onlyChanges, setOnlyChanges] = useState(false)
@@ -137,8 +142,17 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     if (!selectedFile || !gitStatus?.isRepo) return
     let cancelled = false
     setDiffLoading(true)
-    void window.sftpApi
-      .gitFileDiff(project.id, selectedFile.path, selectedFile.staged)
+    const promise =
+      selectedFile.kind === 'commit'
+        ? window.sftpApi.gitCommitFileDiff(
+            project.id,
+            selectedFile.commitHash,
+            selectedFile.path,
+            selectedFile.oldPath
+          )
+        : window.sftpApi.gitFileDiff(project.id, selectedFile.path, selectedFile.staged)
+
+    void promise
       .then((res) => {
         if (!cancelled) setDiffResult(res)
       })
@@ -152,11 +166,6 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
       cancelled = true
     }
   }, [project.id, selectedFile, gitStatus?.totalChanges, gitStatus?.isRepo])
-
-  const diffRows = useMemo(() => {
-    const rows = diffResult?.rows ?? []
-    return onlyChanges ? rows.filter((r) => r.type !== 'equal') : rows
-  }, [diffResult, onlyChanges])
 
   const handleInitRepo = async () => {
     setBusyOp('init')
@@ -344,19 +353,33 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     }
   }
 
-  const handleToggleCommit = async (hash: string) => {
+  const handleToggleCommit = async (commit: GitCommitSummary) => {
+    const hash = commit.hash
     if (expandedCommit === hash) {
       setExpandedCommit(null)
       return
     }
     setExpandedCommit(hash)
-    if (!commitFilesMap[hash]) {
+    let files = commitFilesMap[hash]
+    if (!files) {
       try {
-        const files = await window.sftpApi.gitCommitFiles(project.id, hash)
+        files = await window.sftpApi.gitCommitFiles(project.id, hash)
         setCommitFilesMap((prev) => ({ ...prev, [hash]: files }))
       } catch {
+        files = []
         setCommitFilesMap((prev) => ({ ...prev, [hash]: [] }))
       }
+    }
+    if (files.length > 0) {
+      const first = files[0]
+      setSelectedFile({
+        kind: 'commit',
+        commitHash: hash,
+        shortHash: commit.shortHash,
+        path: first.path,
+        oldPath: first.oldPath,
+        status: first.status
+      })
     }
   }
 
@@ -633,11 +656,15 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                           {stagedList.map((item) => {
                             const badge = getGitStatusBadge(item, true)
                             const active =
-                              selectedFile?.path === item.path && selectedFile?.staged === true
+                              selectedFile?.kind === 'worktree' &&
+                              selectedFile.path === item.path &&
+                              selectedFile.staged === true
                             return (
                               <div
                                 key={`s:${item.path}`}
-                                onClick={() => setSelectedFile({ path: item.path, staged: true })}
+                                onClick={() =>
+                                  setSelectedFile({ kind: 'worktree', path: item.path, staged: true })
+                                }
                                 className={`group px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs cursor-pointer transition ${
                                   active
                                     ? 'bg-ios-blue/14 text-ios-blue'
@@ -701,11 +728,15 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                           {unstagedList.map((item) => {
                             const badge = getGitStatusBadge(item, false)
                             const active =
-                              selectedFile?.path === item.path && selectedFile?.staged === false
+                              selectedFile?.kind === 'worktree' &&
+                              selectedFile.path === item.path &&
+                              selectedFile.staged === false
                             return (
                               <div
                                 key={`u:${item.path}`}
-                                onClick={() => setSelectedFile({ path: item.path, staged: false })}
+                                onClick={() =>
+                                  setSelectedFile({ kind: 'worktree', path: item.path, staged: false })
+                                }
                                 className={`group px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs cursor-pointer transition ${
                                   active
                                     ? 'bg-ios-blue/14 text-ios-blue'
@@ -862,7 +893,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                       className="rounded-xl bg-ios-bg/70 border border-ios-border overflow-hidden"
                     >
                       <div
-                        onClick={() => void handleToggleCommit(c.hash)}
+                        onClick={() => void handleToggleCommit(c)}
                         className="px-3 py-2.5 hover:bg-ios-fill cursor-pointer transition space-y-1"
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -911,26 +942,54 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                               上传本次提交文件到 SFTP
                             </button>
                           </div>
-                          <div className="space-y-0.5 max-h-36 overflow-y-auto">
-                            {files.map((f) => (
-                              <div
-                                key={`${f.status}:${f.path}`}
-                                className="flex items-center gap-2 text-[11px] font-mono text-ios-label py-0.5"
-                              >
-                                <span
-                                  className={`w-4 text-center font-bold ${
-                                    f.status === 'A'
-                                      ? 'text-ios-green'
-                                      : f.status === 'D'
-                                        ? 'text-ios-red'
-                                        : 'text-ios-orange'
+                          <div className="space-y-0.5 max-h-48 overflow-y-auto">
+                            {files.map((f) => {
+                              const isSelectedCommitFile =
+                                selectedFile?.kind === 'commit' &&
+                                selectedFile.commitHash === c.hash &&
+                                selectedFile.path === f.path
+                              return (
+                                <button
+                                  type="button"
+                                  key={`${f.status}:${f.path}`}
+                                  onClick={() =>
+                                    setSelectedFile({
+                                      kind: 'commit',
+                                      commitHash: c.hash,
+                                      shortHash: c.shortHash,
+                                      path: f.path,
+                                      oldPath: f.oldPath,
+                                      status: f.status
+                                    })
+                                  }
+                                  className={`w-full text-left flex items-center gap-2 text-[11px] font-mono px-2 py-1 rounded-lg transition cursor-pointer ${
+                                    isSelectedCommitFile
+                                      ? 'bg-ios-blue/14 text-ios-blue font-medium'
+                                      : 'text-ios-label hover:bg-ios-fill'
                                   }`}
+                                  title={
+                                    f.oldPath ? `${f.oldPath} → ${f.path}（点击查看该次提交差异）` : `${f.path}（点击查看该次提交差异）`
+                                  }
                                 >
-                                  {f.status}
-                                </span>
-                                <span className="truncate">{f.path}</span>
-                              </div>
-                            ))}
+                                  <span
+                                    className={`w-4 text-center font-bold shrink-0 ${
+                                      f.status === 'A'
+                                        ? 'text-ios-green'
+                                        : f.status === 'D'
+                                          ? 'text-ios-red'
+                                          : f.status === 'R'
+                                            ? 'text-ios-blue'
+                                            : 'text-ios-orange'
+                                    }`}
+                                  >
+                                    {f.status}
+                                  </span>
+                                  <span className="truncate">
+                                    {f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                                  </span>
+                                </button>
+                              )
+                            })}
                           </div>
                         </div>
                       )}
@@ -948,9 +1007,9 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-ios-tertiary space-y-2">
               <FileDiff className="w-9 h-9 opacity-40" />
               <p className="text-xs font-medium text-ios-secondary">
-                点击左侧任意变更文件查看实时 Git Diff
+                点击左侧任意变更文件或提交历史中的改动文件查看实时 Git Diff
               </p>
-              <p className="text-[11px]">支持对比暂存区与工作区改动，也可一键对比远程服务器版本</p>
+              <p className="text-[11px]">支持语法高亮、对比暂存区/工作区/历史提交改动，也可一键对比远程服务器版本</p>
             </div>
           ) : (
             <>
@@ -959,8 +1018,12 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                   <span className="text-xs font-mono font-medium text-ios-label truncate">
                     {selectedFile.path}
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-fill text-ios-secondary shrink-0">
-                    {selectedFile.staged ? '已暂存 Diff' : '工作区 Diff'}
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-fill text-ios-secondary shrink-0 font-mono">
+                    {selectedFile.kind === 'commit'
+                      ? `提交 ${selectedFile.shortHash}`
+                      : selectedFile.staged
+                        ? '已暂存 Diff'
+                        : '工作区 Diff'}
                   </span>
                 </div>
 
@@ -992,70 +1055,30 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
 
               {diffResult && !diffResult.isBinary && !diffResult.tooLarge && (
                 <div className="grid grid-cols-2 divide-x divide-ios-border bg-ios-bg border-b border-ios-border text-[11px] px-3 py-1.5 shrink-0 font-medium">
-                  <div className="text-ios-secondary pr-2">{diffResult.oldLabel}</div>
-                  <div className="text-ios-blue pl-2">{diffResult.newLabel}</div>
+                  <div className="text-ios-secondary pr-2 truncate">{diffResult.oldLabel}</div>
+                  <div className="text-ios-blue pl-2 truncate">{diffResult.newLabel}</div>
                 </div>
               )}
 
-              <div className="flex-1 overflow-auto font-mono text-xs">
+              <div className="flex-1 min-h-0 overflow-hidden">
                 {diffLoading ? (
-                  <div className="h-full flex items-center justify-center gap-2 text-ios-secondary font-sans">
+                  <div className="h-full flex items-center justify-center gap-2 text-ios-secondary text-xs">
                     <Loader2 className="w-4 h-4 animate-spin text-ios-blue" />
                     正在生成差异对比...
                   </div>
                 ) : !diffResult ? (
-                  <div className="p-8 text-center text-ios-tertiary font-sans">暂无可展示的差异</div>
+                  <div className="p-8 text-center text-ios-tertiary text-xs">暂无可展示的差异</div>
                 ) : diffResult.isBinary || diffResult.tooLarge ? (
-                  <div className="p-8 text-center text-ios-secondary font-sans">
+                  <div className="p-8 text-center text-ios-secondary text-xs">
                     {diffResult.reason}
                   </div>
-                ) : diffRows.length === 0 ? (
-                  <div className="p-8 text-center text-ios-tertiary font-sans">无内容差异</div>
                 ) : (
-                  <div className="min-w-max">
-                    {diffRows.map((row, idx) => {
-                      const leftChanged = row.type !== 'equal' && row.leftText !== undefined
-                      const rightChanged = row.type !== 'equal' && row.rightText !== undefined
-                      return (
-                        <div
-                          key={idx}
-                          className="grid grid-cols-2 divide-x divide-ios-border leading-5 hover:bg-ios-fill/40"
-                        >
-                          <div
-                            className={`flex ${
-                              leftChanged
-                                ? 'bg-ios-red/12 text-ios-label'
-                                : row.leftText === undefined
-                                  ? 'bg-ios-bg/60'
-                                  : 'text-ios-label/85'
-                            }`}
-                          >
-                            <span className="w-10 shrink-0 select-none text-right pr-2 text-ios-tertiary border-r border-ios-border/60">
-                              {row.leftLineNumber ?? ''}
-                            </span>
-                            <pre className="px-2.5 whitespace-pre flex-1">{row.leftText ?? ''}</pre>
-                          </div>
-
-                          <div
-                            className={`flex ${
-                              rightChanged
-                                ? 'bg-ios-green/14 text-ios-label'
-                                : row.rightText === undefined
-                                  ? 'bg-ios-bg/60'
-                                  : 'text-ios-label/85'
-                            }`}
-                          >
-                            <span className="w-10 shrink-0 select-none text-right pr-2 text-ios-tertiary border-r border-ios-border/60">
-                              {row.rightLineNumber ?? ''}
-                            </span>
-                            <pre className="px-2.5 whitespace-pre flex-1">
-                              {row.rightText ?? ''}
-                            </pre>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
+                  <SideBySideDiffViewer
+                    rows={diffResult.rows}
+                    filePath={selectedFile.path}
+                    onlyChanges={onlyChanges}
+                    emptyMessage="无内容差异"
+                  />
                 )}
               </div>
             </>

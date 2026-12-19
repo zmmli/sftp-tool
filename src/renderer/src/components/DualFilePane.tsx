@@ -79,7 +79,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
     localRefreshTick,
     remoteRefreshTick,
     openDiffModal,
-    openMarkdownFile,
+    openFileInEditor,
     updateProjectRemotePath,
     connectProject,
     showToast,
@@ -206,14 +206,14 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
     }
   }
 
-  const handleCreateMarkdownInCurrentDir = async () => {
-    const input = window.prompt('请输入要新建的 Markdown 文件名（如 README.md 或 notes）：')
+  const handleCreateFileInCurrentDir = async () => {
+    const input = window.prompt('请输入要新建的文件名（如 index.ts、README.md 或 notes/todo.md）：')
     if (!input || !input.trim()) return
     const rel = localDir ? `${localDir}/${input.trim()}` : input.trim()
     try {
-      const createdRel = await window.sftpApi.createMarkdownFile(project.id, rel)
+      const createdRel = await window.sftpApi.createLocalFile(project.id, rel)
       bumpLocalRefresh()
-      openMarkdownFile(project.id, createdRel)
+      openFileInEditor(project.id, createdRel)
       showToast('success', `已创建并打开：${createdRel}`)
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -318,12 +318,12 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
-                onClick={() => void handleCreateMarkdownInCurrentDir()}
+                onClick={() => void handleCreateFileInCurrentDir()}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label transition"
-                title="在当前本地目录新建 Markdown 文档并编辑"
+                title="在当前本地目录新建代码或 Markdown 文件并打开编辑"
               >
                 <FilePlus2 className="w-3 h-3 text-ios-blue" />
-                新建 MD
+                新建文件
               </button>
               <button
                 onClick={() => void handleUploadCurrentFolder()}
@@ -381,10 +381,8 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                   onDoubleClick={() => {
                     if (node.isDirectory) {
                       navigateLocal(node.relPath)
-                    } else if (isMarkdownFile(node.name)) {
-                      openMarkdownFile(project.id, node.relPath)
-                    } else if (isConnected) {
-                      void openDiffModal(project.id, node.relPath)
+                    } else {
+                      openFileInEditor(project.id, node.relPath)
                     }
                   }}
                   className={`group px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs hover:bg-ios-fill cursor-pointer select-none transition-colors ${
@@ -412,14 +410,14 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                     </span>
 
                     <div className="hidden group-hover:flex items-center gap-1">
-                      {!node.isDirectory && isMarkdownFile(node.name) && (
+                      {!node.isDirectory && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
-                            openMarkdownFile(project.id, node.relPath)
+                            openFileInEditor(project.id, node.relPath)
                           }}
                           className="px-2.5 py-0.5 rounded-full bg-ios-blue/14 text-ios-blue text-[11px] font-medium hover:bg-ios-blue/24 inline-flex items-center gap-1"
-                          title="在内置 Markdown 实时预览编辑器中打开"
+                          title="在 Sublime 风格编辑器中打开编辑"
                         >
                           <FilePenLine className="w-3 h-3" />
                           编辑

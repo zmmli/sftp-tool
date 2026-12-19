@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
-  FileText,
+  Code2,
   FolderOpen,
   GitBranch,
   Link2,
@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Terminal,
   UploadCloud,
   X
 } from 'lucide-react'
@@ -127,39 +128,8 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
         onDoubleClick={() => void window.sftpApi.windowToggleMaximize()}
         className="h-[52px] ios-glass border-b border-ios-border px-4 flex items-center justify-between gap-4 select-none app-drag"
       >
-        {/* Left: Apple Traffic Lights + App Brand + Active Project Pill */}
+        {/* Left: App Brand + Active Project Pill */}
         <div className="flex items-center gap-3.5 min-w-0">
-          {/* Apple Traffic Light Window Controls */}
-          <div className="group/lights flex items-center gap-2 app-no-drag shrink-0">
-            <button
-              onClick={() => void window.sftpApi.windowClose()}
-              className="w-3 h-3 rounded-full bg-[#FF5F57] border border-black/10 flex items-center justify-center transition-transform active:scale-90"
-              title={settings.minimizeToTray ? '最小化到托盘' : '关闭窗口'}
-            >
-              <X className="w-2 h-2 text-[#4d0000] opacity-0 group-hover/lights:opacity-100 stroke-[3]" />
-            </button>
-            <button
-              onClick={() => void window.sftpApi.windowMinimize()}
-              className="w-3 h-3 rounded-full bg-[#FEBC2E] border border-black/10 flex items-center justify-center transition-transform active:scale-90"
-              title="最小化"
-            >
-              <Minus className="w-2 h-2 text-[#6b4700] opacity-0 group-hover/lights:opacity-100 stroke-[3]" />
-            </button>
-            <button
-              onClick={() => void window.sftpApi.windowToggleMaximize()}
-              className="w-3 h-3 rounded-full bg-[#28C840] border border-black/10 flex items-center justify-center transition-transform active:scale-90"
-              title={maximized ? '还原窗口' : '最大化窗口'}
-            >
-              {maximized ? (
-                <Minimize2 className="w-2 h-2 text-[#004d0e] opacity-0 group-hover/lights:opacity-100 stroke-[2.8]" />
-              ) : (
-                <Maximize2 className="w-2 h-2 text-[#004d0e] opacity-0 group-hover/lights:opacity-100 stroke-[2.8]" />
-              )}
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-ios-border shrink-0" />
-
           {/* iOS Squircle Brand Icon */}
           <div className="flex items-center gap-2 shrink-0">
             <img
@@ -191,7 +161,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   {connBadge.text}
                 </span>
 
-                {/* iOS Workspace View Segmented Switcher: Files | Markdown | Git */}
+                {/* iOS Workspace View Segmented Switcher: Files | Editor | Git */}
                 <div className="inline-flex items-center p-0.5 rounded-full bg-ios-fill app-no-drag shrink-0 ml-1">
                   <button
                     onClick={() => setActiveView('files')}
@@ -205,16 +175,16 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                     双栏文件
                   </button>
                   <button
-                    onClick={() => setActiveView('markdown')}
+                    onClick={() => setActiveView('editor')}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
-                      activeView === 'markdown'
+                      activeView === 'editor'
                         ? 'bg-ios-card text-ios-label shadow-ios-pill'
                         : 'text-ios-secondary hover:text-ios-label'
                     }`}
-                    title="内置 Markdown 实时预览编辑器"
+                    title="Sublime 风格代码与 Markdown 实时预览编辑器"
                   >
-                    <FileText className="w-3 h-3 text-ios-blue" />
-                    Markdown
+                    <Code2 className="w-3 h-3 text-ios-blue" />
+                    编辑
                   </button>
                   <button
                     onClick={() => setActiveView('git')}
@@ -231,6 +201,18 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                         {gitStatus.totalChanges}
                       </span>
                     )}
+                  </button>
+                  <button
+                    onClick={() => setActiveView('terminal')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
+                      activeView === 'terminal'
+                        ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                        : 'text-ios-secondary hover:text-ios-label'
+                    }`}
+                    title="内置交互式 SSH 远程终端"
+                  >
+                    <Terminal className="w-3 h-3 text-ios-green" />
+                    终端
                   </button>
                 </div>
               </div>
@@ -365,6 +347,22 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center justify-between gap-3">
                       <div>
+                        <div className="text-xs font-medium text-ios-label">开机自动启动</div>
+                        <div className="text-[11px] text-ios-tertiary">
+                          登录 Windows 时自动启动（可配合托盘与项目自动连接）
+                        </div>
+                      </div>
+                      <IosSwitch
+                        size="sm"
+                        checked={Boolean(settings.autoLaunch)}
+                        onChange={(v) => void updateSettings({ autoLaunch: v })}
+                      />
+                    </div>
+
+                    <div className="h-px bg-ios-border" />
+
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
                         <div className="text-xs font-medium text-ios-label">关闭时最小化到托盘</div>
                         <div className="text-[11px] text-ios-tertiary">后台持续监听 AI 代码改动</div>
                       </div>
@@ -430,6 +428,37 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                 </div>
               </>
             )}
+          </div>
+
+          <div className="h-4 w-px bg-ios-border shrink-0 mx-0.5" />
+
+          {/* Right-aligned Window Controls: Minimize, Maximize/Restore, Close */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => void window.sftpApi.windowMinimize()}
+              className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
+              title="最小化"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => void window.sftpApi.windowToggleMaximize()}
+              className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
+              title={maximized ? '还原窗口' : '最大化窗口'}
+            >
+              {maximized ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              onClick={() => void window.sftpApi.windowClose()}
+              className="w-7 h-7 rounded-lg hover:bg-[#e81123] text-ios-secondary hover:text-white flex items-center justify-center transition active:scale-95"
+              title={settings.minimizeToTray ? '最小化到托盘' : '关闭窗口'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       </header>

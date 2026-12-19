@@ -96,6 +96,7 @@ export async function collectLocalFilesRecursive(
 
 const MARKDOWN_EXT_RE = /\.(md|markdown)$/i
 const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'])
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024 // 20 MB
 
 function formatTimestamp(): string {
   const d = new Date()
@@ -157,33 +158,118 @@ function resolveTargetImageDirRel(
   return mdDir ? `${mdDir}/assets` : 'assets'
 }
 
+function randomAlphaNum(length: number): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  const bytes = crypto.randomBytes(length)
+  let out = ''
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length]
+  }
+  return out
+}
+
+export function renderImageNamePattern(
+  pattern: string,
+  options: { mdRelPath: string; originalName?: string; now?: Date }
+): string {
+  const d = options.now ?? new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const rawBase = options.originalName
+    ? path.basename(options.originalName, path.extname(options.originalName))
+    : ''
+  const lowerBase = rawBase.trim().toLowerCase()
+  const isGeneric =
+    !lowerBase ||
+    lowerBase === 'image' ||
+    lowerBase === 'paste' ||
+    lowerBase === 'blob' ||
+    lowerBase === 'screenshot'
+  const cleanOrigName = isGeneric ? 'img' : sanitizeImageBaseName(rawBase) || 'img'
+  const mdBase = sanitizeImageBaseName(
+    path.basename(options.mdRelPath, path.extname(options.mdRelPath))
+  ) || 'doc'
+
+  const replaced = pattern.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, rawKey: string) => {
+    switch (rawKey) {
+      case 'YYYY':
+      case 'yyyy':
+        return String(d.getFullYear())
+      case 'MM':
+        return pad(d.getMonth() + 1)
+      case 'DD':
+      case 'dd':
+        return pad(d.getDate())
+      case 'HH':
+      case 'hh':
+        return pad(d.getHours())
+      case 'mm':
+        return pad(d.getMinutes())
+      case 'ss':
+      case 'SS':
+        return pad(d.getSeconds())
+      case 'timestamp':
+      case 'ts':
+        return String(d.getTime())
+      case 'rand':
+      case 'rand6':
+        return randomAlphaNum(6)
+      case 'rand4':
+        return randomAlphaNum(4)
+      case 'rand8':
+        return randomAlphaNum(8)
+      case 'name':
+        return cleanOrigName
+      case 'md':
+        return mdBase
+      default: {
+        const randMatch = rawKey.match(/^rand(\d+)$/i)
+        if (randMatch) {
+          const len = Math.min(16, Math.max(2, Number(randMatch[1]) || 6))
+          return randomAlphaNum(len)
+        }
+        return ''
+      }
+    }
+  })
+
+  return sanitizeImageBaseName(replaced) || `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${randomAlphaNum(6)}`
+}
+
 async function pickUniqueImageFileName(
   absDir: string,
+  mdRelPath: string,
   originalName?: string,
-  mimeType?: string
+  mimeType?: string,
+  imageNamePattern?: string
 ): Promise<string> {
   const rawExt = originalName ? path.extname(originalName).toLowerCase() : ''
   const ext = ALLOWED_IMAGE_EXTS.has(rawExt) ? rawExt : extFromMime(mimeType)
-  const rawBase = originalName ? path.basename(originalName, path.extname(originalName)) : ''
-  const lowerBase = rawBase.trim().toLowerCase()
-
-  const isGenericPaste =
-    !lowerBase || lowerBase === 'image' || lowerBase === 'paste' || lowerBase === 'blob' || lowerBase === 'screenshot'
 
   let candidateBase: string
-  if (isGenericPaste) {
-    const rand = crypto.randomBytes(2).toString('hex')
-    candidateBase = `img-${formatTimestamp()}-${rand}`
+  if (imageNamePattern && imageNamePattern.trim()) {
+    candidateBase = renderImageNamePattern(imageNamePattern.trim(), {
+      mdRelPath,
+      originalName
+    })
   } else {
-    candidateBase = sanitizeImageBaseName(rawBase) || `img-${formatTimestamp()}`
+    const rawBase = originalName ? path.basename(originalName, path.extname(originalName)) : ''
+    const lowerBase = rawBase.trim().toLowerCase()
+    const isGenericPaste =
+      !lowerBase || lowerBase === 'image' || lowerBase === 'paste' || lowerBase === 'blob' || lowerBase === 'screenshot'
+
+    if (isGenericPaste) {
+      const rand = crypto.randomBytes(2).toString('hex')
+      candidateBase = `img-${formatTimestamp()}-${rand}`
+    } else {
+      candidateBase = sanitizeImageBaseName(rawBase) || `img-${formatTimestamp()}`
+    }
   }
 
   let fileName = `${candidateBase}${ext}`
   try {
     await fsp.access(path.join(absDir, fileName))
-    // Collision -> append timestamp + short random suffix
-    const rand = crypto.randomBytes(2).toString('hex')
-    fileName = `${candidateBase}-${formatTimestamp()}-${rand}${ext}`
+    // Collision -> append short random suffix
+    fileName = `${candidateBase}-${randomAlphaNum(4)}${ext}`
   } catch {
     // Does not exist, safe to use
   }
@@ -254,6 +340,14 @@ export async function listMarkdownFiles(
   return results
 }
 
+function isBinaryBuffer(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 8192)
+  for (let i = 0; i < sampleLen; i++) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
 export async function readLocalTextFile(
   localRoot: string,
   relPath: string,
@@ -267,13 +361,23 @@ export async function readLocalTextFile(
   if (stat.size > maxBytes) {
     throw new Error(`文件过大 (${(stat.size / 1024 / 1024).toFixed(1)} MB)，暂不支持在线编辑`)
   }
-  const content = await fsp.readFile(absPath, 'utf8')
+  const buf = await fsp.readFile(absPath)
   const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (isBinaryBuffer(buf)) {
+    return {
+      relPath: cleanRel,
+      content: '',
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      isBinary: true
+    }
+  }
   return {
     relPath: cleanRel,
-    content,
+    content: buf.toString('utf8'),
     size: stat.size,
-    mtimeMs: stat.mtimeMs
+    mtimeMs: stat.mtimeMs,
+    isBinary: false
   }
 }
 
@@ -290,6 +394,86 @@ export async function writeLocalTextFile(
     size: stat.size,
     mtimeMs: stat.mtimeMs
   }
+}
+
+export async function createLocalFile(
+  localRoot: string,
+  relPath: string,
+  initialContent?: string
+): Promise<string> {
+  const cleanRel = relPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!cleanRel) {
+    throw new Error('请输入有效的文件路径')
+  }
+  const absPath = resolveLocalPath(localRoot, cleanRel)
+  try {
+    await fsp.access(absPath)
+    throw new Error(`文件已存在: ${cleanRel}`)
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('文件已存在')) {
+      throw err
+    }
+  }
+
+  let body = initialContent ?? ''
+  if (initialContent === undefined && MARKDOWN_EXT_RE.test(cleanRel)) {
+    const baseTitle = path.basename(cleanRel, path.extname(cleanRel))
+    body = `# ${baseTitle}\n\n`
+  }
+  await fsp.mkdir(path.dirname(absPath), { recursive: true })
+  await fsp.writeFile(absPath, body, 'utf8')
+  return cleanRel
+}
+
+export async function createLocalDir(localRoot: string, relDir: string): Promise<string> {
+  const cleanRel = relDir.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!cleanRel) {
+    throw new Error('请输入有效的文件夹路径')
+  }
+  const absPath = resolveLocalPath(localRoot, cleanRel)
+  await fsp.mkdir(absPath, { recursive: true })
+  return cleanRel
+}
+
+export async function renameLocalPath(
+  localRoot: string,
+  oldRelPath: string,
+  newRelPath: string
+): Promise<string> {
+  const cleanOld = oldRelPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  const cleanNew = newRelPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!cleanOld || !cleanNew) {
+    throw new Error('路径不能为空')
+  }
+  const absOld = resolveLocalPath(localRoot, cleanOld)
+  const absNew = resolveLocalPath(localRoot, cleanNew)
+  if (absOld === absNew) return cleanNew
+
+  try {
+    await fsp.access(absNew)
+    throw new Error(`目标已存在: ${cleanNew}`)
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('目标已存在')) {
+      throw err
+    }
+  }
+
+  await fsp.mkdir(path.dirname(absNew), { recursive: true })
+  await fsp.rename(absOld, absNew)
+  return cleanNew
+}
+
+export async function deleteLocalPath(localRoot: string, relPath: string): Promise<void> {
+  const cleanRel = relPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!cleanRel) {
+    throw new Error('不能删除项目根目录')
+  }
+  const absTarget = resolveLocalPath(localRoot, cleanRel)
+  const absRoot = path.resolve(localRoot)
+  if (absTarget === absRoot) {
+    throw new Error('不能删除项目根目录')
+  }
+  await fsp.rm(absTarget, { recursive: true, force: true })
 }
 
 export async function createMarkdownFile(
@@ -330,6 +514,9 @@ export async function saveMarkdownImage(
   if (buffer.length === 0) {
     throw new Error('图片数据为空')
   }
+  if (buffer.length > MAX_IMAGE_BYTES) {
+    throw new Error('图片大小超过 20MB 限制')
+  }
 
   const targetDirRel = resolveTargetImageDirRel(
     req.mdRelPath,
@@ -339,7 +526,13 @@ export async function saveMarkdownImage(
   const targetDirAbs = resolveLocalPath(localRoot, targetDirRel)
   await fsp.mkdir(targetDirAbs, { recursive: true })
 
-  const fileName = await pickUniqueImageFileName(targetDirAbs, req.originalName, req.mimeType)
+  const fileName = await pickUniqueImageFileName(
+    targetDirAbs,
+    req.mdRelPath,
+    req.originalName,
+    req.mimeType,
+    req.imageNamePattern
+  )
   const savedRelPath = targetDirRel ? `${targetDirRel}/${fileName}` : fileName
   const fullPath = resolveLocalPath(localRoot, savedRelPath)
 
@@ -359,9 +552,16 @@ export async function copyMarkdownImage(
   req: CopyMarkdownImageRequest
 ): Promise<SavedMarkdownImageResult> {
   const sourceAbs = path.resolve(req.sourceFilePath)
+  const ext = path.extname(sourceAbs).toLowerCase()
+  if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+    throw new Error(`仅支持复制图片文件 (${Array.from(ALLOWED_IMAGE_EXTS).join(', ')})`)
+  }
   const statSrc = await fsp.stat(sourceAbs)
   if (!statSrc.isFile()) {
     throw new Error('选择的图片文件不存在')
+  }
+  if (statSrc.size > MAX_IMAGE_BYTES) {
+    throw new Error('图片大小超过 20MB 限制')
   }
 
   const originalName = path.basename(sourceAbs)
@@ -373,7 +573,13 @@ export async function copyMarkdownImage(
   const targetDirAbs = resolveLocalPath(localRoot, targetDirRel)
   await fsp.mkdir(targetDirAbs, { recursive: true })
 
-  const fileName = await pickUniqueImageFileName(targetDirAbs, originalName)
+  const fileName = await pickUniqueImageFileName(
+    targetDirAbs,
+    req.mdRelPath,
+    originalName,
+    undefined,
+    req.imageNamePattern
+  )
   const savedRelPath = targetDirRel ? `${targetDirRel}/${fileName}` : fileName
   const fullPath = resolveLocalPath(localRoot, savedRelPath)
 

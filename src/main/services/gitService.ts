@@ -64,6 +64,30 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return false
 }
 
+function validateBranchName(branchName: string): string {
+  const name = branchName.trim()
+  if (!name) throw new Error('分支名不能为空')
+  if (
+    name.startsWith('-') ||
+    name.includes('..') ||
+    name.includes('@{') ||
+    name.endsWith('.lock') ||
+    /[\s~^:?*[\]\\]/.test(name) ||
+    /[\x00-\x1f\x7f]/.test(name)
+  ) {
+    throw new Error(`非法的分支名称: ${name}`)
+  }
+  return name
+}
+
+function validateCommitHash(commitHash: string): string {
+  const hash = commitHash.trim()
+  if (!/^[0-9a-fA-F]{4,64}$/.test(hash)) {
+    throw new Error(`非法的 Git 提交哈希: ${commitHash}`)
+  }
+  return hash
+}
+
 export class GitService {
   public async getStatus(localPath: string): Promise<GitStatusResult> {
     if (!fs.existsSync(localPath)) {
@@ -354,16 +378,13 @@ export class GitService {
   }
 
   public async checkoutBranch(localPath: string, branchName: string): Promise<string> {
-    const name = branchName.trim()
-    if (!name) throw new Error('分支名不能为空')
-    // If checking out a remote branch like "origin/feat-1", strip "origin/" when local branch doesn't exist
+    const name = validateBranchName(branchName)
     const res = await execGit(localPath, ['checkout', name])
     return (res.stdout || res.stderr || `已切换到分支 ${name}`).trim()
   }
 
   public async createBranch(localPath: string, newBranchName: string): Promise<string> {
-    const name = newBranchName.trim()
-    if (!name) throw new Error('新分支名不能为空')
+    const name = validateBranchName(newBranchName)
     const res = await execGit(localPath, ['checkout', '-b', name])
     return (res.stdout || res.stderr || `已创建并切换到分支 ${name}`).trim()
   }
@@ -405,12 +426,15 @@ export class GitService {
   }
 
   public async getCommitFiles(localPath: string, commitHash: string): Promise<GitCommitFile[]> {
+    const safeHash = validateCommitHash(commitHash)
     const { stdout } = await execGit(localPath, [
       'show',
       '--root',
+      '-m',
+      '--first-parent',
       '--name-status',
       '--pretty=format:',
-      commitHash
+      safeHash
     ])
     const files: GitCommitFile[] = []
     for (const line of stdout.split(/\r?\n/)) {
@@ -431,6 +455,72 @@ export class GitService {
       }
     }
     return files
+  }
+
+  public async getCommitFileDiff(
+    localPath: string,
+    commitHash: string,
+    relPath: string,
+    oldPath?: string
+  ): Promise<GitDiffResult> {
+    const safeHash = validateCommitHash(commitHash)
+    const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+    const cleanOld = (oldPath ?? cleanRel).replace(/\\/g, '/').replace(/^\/+/, '')
+    const shortHash = safeHash.slice(0, 7)
+
+    const hasParent =
+      (await execGitBuffer(localPath, ['rev-parse', '--verify', `${safeHash}^1`])) !== null
+
+    const oldLabel = hasParent ? `${shortHash}^ (提交前)` : '(初始提交前)'
+    const newLabel = `${shortHash} (本次提交)`
+
+    const oldBuf = hasParent
+      ? await execGitBuffer(localPath, ['show', `${safeHash}^1:${cleanOld}`])
+      : null
+    const newBuf = await execGitBuffer(localPath, ['show', `${safeHash}:${cleanRel}`])
+
+    if ((oldBuf && oldBuf.length > MAX_DIFF_BYTES) || (newBuf && newBuf.length > MAX_DIFF_BYTES)) {
+      return {
+        path: cleanRel,
+        staged: false,
+        isBinary: false,
+        tooLarge: true,
+        reason: '文件超过 2MB 差异对比限制',
+        oldLabel,
+        newLabel,
+        identical: false,
+        rows: []
+      }
+    }
+
+    if ((oldBuf && isBinaryBuffer(oldBuf)) || (newBuf && isBinaryBuffer(newBuf))) {
+      return {
+        path: cleanRel,
+        staged: false,
+        isBinary: true,
+        tooLarge: false,
+        reason: '检测到二进制文件，暂不支持文本 Diff 展示',
+        oldLabel,
+        newLabel,
+        identical: false,
+        rows: []
+      }
+    }
+
+    const oldText = oldBuf ? oldBuf.toString('utf8') : ''
+    const newText = newBuf ? newBuf.toString('utf8') : ''
+    const { identical, rows } = buildSideBySideDiff(oldText, newText)
+
+    return {
+      path: cleanRel,
+      staged: false,
+      isBinary: false,
+      tooLarge: false,
+      oldLabel,
+      newLabel,
+      identical,
+      rows
+    }
   }
 
   public async getFileDiff(

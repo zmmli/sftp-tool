@@ -24,24 +24,31 @@ import type {
   SavedMarkdownImageResult,
   SaveMarkdownImageRequest,
   SftpConnectionConfig,
+  SshTerminalStatus,
   SyncLogEntry
 } from '../../shared/types'
 import { compareLocalAndRemoteFile } from './diffService'
 import { GitService } from './gitService'
+import { HostKeyStore } from './hostKeyStore'
 import { IgnoreEngine } from './ignoreEngine'
 import {
   collectLocalFilesRecursive,
   copyMarkdownImage,
+  createLocalDir,
+  createLocalFile,
   createMarkdownFile,
+  deleteLocalPath,
   listLocalDir,
   listMarkdownFiles,
   readLocalTextFile,
+  renameLocalPath,
   saveMarkdownImage,
   writeLocalTextFile
 } from './localFiles'
 import { resolveLocalPath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
 import { SftpManager } from './sftpManager'
+import { SshTerminalService } from './sshTerminalService'
 import { UploadQueue } from './uploadQueue'
 import { WatchEngine } from './watchEngine'
 
@@ -58,13 +65,26 @@ export class SyncOrchestrator extends EventEmitter {
   private store: ProjectStore
   private sftp: SftpManager
   private git: GitService
+  private ssh: SshTerminalService
+  private hostKeys: HostKeyStore
   private runtimes = new Map<string, ProjectRuntime>()
 
-  constructor(store: ProjectStore, sftp?: SftpManager, git?: GitService) {
+  constructor(
+    store: ProjectStore,
+    sftp?: SftpManager,
+    git?: GitService,
+    ssh?: SshTerminalService,
+    hostKeys?: HostKeyStore
+  ) {
     super()
     this.store = store
-    this.sftp = sftp ?? new SftpManager()
+    this.hostKeys = hostKeys ?? new HostKeyStore()
+    this.sftp = sftp ?? new SftpManager(this.hostKeys)
     this.git = git ?? new GitService()
+    this.ssh = ssh ?? new SshTerminalService(this.hostKeys)
+
+    this.ssh.on('data', (payload) => this.emit('ssh-data', payload))
+    this.ssh.on('state', (payload) => this.emit('ssh-state', payload))
 
     this.sftp.on('connection-change', ({ projectId, state, error }) => {
       this.emitStatus(projectId)
@@ -134,11 +154,12 @@ export class SyncOrchestrator extends EventEmitter {
       this.emitStatus(project.id)
     })
     queue.on('remote-changed', (payload) => this.emit('remote-changed', payload))
-    queue.on('task-error', ({ projectName, relPath, error }) => {
+    queue.on('task-error', (payload: { projectId: string; projectName: string; relPath: string; error: string; attempts?: number }) => {
+      this.emit('task-error', payload)
       if (this.store.getSettings().notifyOnError) {
         this.emit('notify-error', {
-          title: `同步失败 - ${projectName}`,
-          body: `${relPath}: ${error}`
+          title: `同步失败 - ${payload.projectName}`,
+          body: `${payload.relPath}: ${payload.error}`
         })
       }
     })
@@ -198,11 +219,38 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public async deleteProject(projectId: string): Promise<boolean> {
+    this.ssh.disconnect(projectId)
     await this.disconnectProject(projectId)
     this.runtimes.delete(projectId)
     const deleted = this.store.deleteProject(projectId)
     this.emit('projects-changed', this.store.listProjects())
     return deleted
+  }
+
+  public async connectStartupProjects(): Promise<void> {
+    const projects = this.store.listProjects().filter((p) => p.sync.autoConnectOnStartup)
+    if (projects.length === 0) return
+
+    await Promise.allSettled(
+      projects.map(async (proj) => {
+        try {
+          await this.connectProject(proj.id)
+          this.pushLog(proj.id, {
+            direction: 'system',
+            level: 'info',
+            message: '启动时已自动连接并开启同步监听'
+          })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.pushLog(proj.id, {
+            direction: 'system',
+            level: 'error',
+            message: `启动自动连接失败: ${msg}`,
+            error: msg
+          })
+        }
+      })
+    )
   }
 
   public getSettings(): AppSettings {
@@ -259,6 +307,14 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async closeBrowseSession(): Promise<void> {
     await this.sftp.closeBrowseSession()
+  }
+
+  public getHostKeyFingerprint(host: string, port: number): string | null {
+    return this.hostKeys.getFingerprint(host, port)
+  }
+
+  public resetHostKey(host: string, port: number): boolean {
+    return this.hostKeys.resetHost(host, port)
   }
 
   public updateProjectRemotePath(projectId: string, remotePath: string): ProjectConfig {
@@ -331,6 +387,7 @@ export class SyncOrchestrator extends EventEmitter {
   public async disconnectProject(projectId: string): Promise<ProjectRuntimeStatus> {
     const rt = this.runtimes.get(projectId)
     if (rt) {
+      rt.queue.dispose()
       await rt.watcher.stop()
     }
     await this.sftp.disconnect(projectId)
@@ -424,6 +481,72 @@ export class SyncOrchestrator extends EventEmitter {
     return res
   }
 
+  public async createLocalFile(
+    projectId: string,
+    relPath: string,
+    initialContent?: string
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const createdRel = await createLocalFile(project.localPath, relPath, initialContent)
+    this.emit('local-changed', { projectId })
+    return createdRel
+  }
+
+  public async createLocalDir(projectId: string, relDir: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const createdRel = await createLocalDir(project.localPath, relDir)
+    this.emit('local-changed', { projectId })
+    return createdRel
+  }
+
+  public async renameLocal(
+    projectId: string,
+    oldRelPath: string,
+    newRelPath: string
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const renamed = await renameLocalPath(project.localPath, oldRelPath, newRelPath)
+    this.emit('local-changed', { projectId })
+    return renamed
+  }
+
+  public async deleteLocal(projectId: string, relPath: string): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    await deleteLocalPath(project.localPath, relPath)
+    this.emit('local-changed', { projectId })
+  }
+
+  // ==================== Built-in SSH Terminal ====================
+
+  public getSshStatus(projectId: string): SshTerminalStatus {
+    return this.ssh.getStatus(projectId)
+  }
+
+  public async connectSshTerminal(
+    projectId: string,
+    cols?: number,
+    rows?: number
+  ): Promise<SshTerminalStatus> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.ssh.connect(project, cols, rows)
+  }
+
+  public writeSshTerminal(projectId: string, data: string): void {
+    this.ssh.write(projectId, data)
+  }
+
+  public resizeSshTerminal(projectId: string, cols: number, rows: number): void {
+    this.ssh.resize(projectId, cols, rows)
+  }
+
+  public clearSshTerminalHistory(projectId: string): void {
+    this.ssh.clearHistory(projectId)
+  }
+
+  public disconnectSshTerminal(projectId: string): void {
+    this.ssh.disconnect(projectId)
+  }
+
   public async createMarkdownFile(
     projectId: string,
     relPath: string,
@@ -444,7 +567,8 @@ export class SyncOrchestrator extends EventEmitter {
     const res = await saveMarkdownImage(project.localPath, {
       ...req,
       imageDirMode: req.imageDirMode ?? settings.markdownImageDirMode,
-      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir
+      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir,
+      imageNamePattern: req.imageNamePattern ?? settings.markdownImageNamePattern
     })
     this.pushLog(projectId, {
       direction: 'system',
@@ -466,7 +590,8 @@ export class SyncOrchestrator extends EventEmitter {
     const res = await copyMarkdownImage(project.localPath, {
       ...req,
       imageDirMode: req.imageDirMode ?? settings.markdownImageDirMode,
-      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir
+      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir,
+      imageNamePattern: req.imageNamePattern ?? settings.markdownImageNamePattern
     })
     this.pushLog(projectId, {
       direction: 'system',
@@ -503,6 +628,26 @@ export class SyncOrchestrator extends EventEmitter {
     }
 
     return { queuedCount: filesToUpload.size }
+  }
+
+  public async uploadFileImmediate(projectId: string, relPath: string): Promise<void> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+    const localFullPath = resolveLocalPath(project.localPath, relPath)
+    const res = await this.sftp.uploadFile(project, localFullPath, relPath)
+    rt.queue.invalidateHash(relPath)
+    this.pushLog(projectId, {
+      direction: 'upload',
+      level: 'success',
+      relPath,
+      size: res.size,
+      durationMs: res.durationMs,
+      message: `上传成功 -> ${res.remoteFullPath}`
+    })
+    this.emit('remote-changed', { projectId, relPath })
   }
 
   public async downloadFile(projectId: string, relPath: string): Promise<void> {
@@ -800,6 +945,16 @@ export class SyncOrchestrator extends EventEmitter {
     return this.git.getCommitFiles(project.localPath, commitHash)
   }
 
+  public async gitCommitFileDiff(
+    projectId: string,
+    commitHash: string,
+    relPath: string,
+    oldPath?: string
+  ): Promise<GitDiffResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getCommitFileDiff(project.localPath, commitHash, relPath, oldPath)
+  }
+
   public async gitFileDiff(
     projectId: string,
     relPath: string,
@@ -904,6 +1059,10 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public async shutdown(): Promise<void> {
+    this.ssh.disconnectAll()
+    for (const rt of this.runtimes.values()) {
+      rt.queue.dispose()
+    }
     const stops = Array.from(this.runtimes.values()).map((rt) => rt.watcher.stop())
     await Promise.allSettled(stops)
     await this.sftp.disconnectAll()

@@ -1,5 +1,5 @@
 import React from 'react'
-import { FolderGit2, Pencil, Plus, Server, Trash2 } from 'lucide-react'
+import { FolderGit2, Pencil, Plus, Server, Trash2, Zap } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 
 export const ProjectSidebar: React.FC = () => {
@@ -87,6 +87,14 @@ export const ProjectSidebar: React.FC = () => {
                       } ${dotClass}`}
                     />
                     <span className="text-[13px] font-medium truncate">{proj.name}</span>
+                    {proj.sync.autoConnectOnStartup && (
+                      <span
+                        title="已开启启动时自动连接并监听"
+                        className={`shrink-0 ${selected ? 'text-white/85' : 'text-ios-blue'}`}
+                      >
+                        <Zap className="w-3 h-3" />
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
                     <button

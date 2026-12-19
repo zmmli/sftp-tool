@@ -29,6 +29,9 @@ export function registerIpcHandlers(
   orchestrator.on('local-changed', (payload) => sendToRenderer('event:local-changed', payload))
   orchestrator.on('remote-changed', (payload) => sendToRenderer('event:remote-changed', payload))
   orchestrator.on('projects-changed', (list) => sendToRenderer('event:projects-changed', list))
+  orchestrator.on('task-error', (payload) => sendToRenderer('event:task-error', payload))
+  orchestrator.on('ssh-data', (payload) => sendToRenderer('event:ssh-data', payload))
+  orchestrator.on('ssh-state', (payload) => sendToRenderer('event:ssh-state', payload))
   updater.on('state-change', (state) => sendToRenderer('event:update-state', state))
 
   // Projects & Settings
@@ -60,6 +63,12 @@ export function registerIpcHandlers(
       orchestrator.browseRemoteMkdir(projectId, sftp, remoteDirPath)
   )
   ipcMain.handle('sftp:browse-close', () => orchestrator.closeBrowseSession())
+  ipcMain.handle('sftp:host-key-get', (_e, host: string, port: number) =>
+    orchestrator.getHostKeyFingerprint(host, port)
+  )
+  ipcMain.handle('sftp:host-key-reset', (_e, host: string, port: number) =>
+    orchestrator.resetHostKey(host, port)
+  )
   ipcMain.handle('projects:update-remote-path', (_e, projectId: string, remotePath: string) =>
     orchestrator.updateProjectRemotePath(projectId, remotePath)
   )
@@ -87,8 +96,27 @@ export function registerIpcHandlers(
   ipcMain.handle('files:upload', (_e, projectId: string, relPaths: string[], force?: boolean) =>
     orchestrator.uploadPaths(projectId, relPaths, force ?? true)
   )
+  ipcMain.handle('files:upload-now', (_e, projectId: string, relPath: string) =>
+    orchestrator.uploadFileImmediate(projectId, relPath)
+  )
   ipcMain.handle('files:download', (_e, projectId: string, relPath: string) =>
     orchestrator.downloadFile(projectId, relPath)
+  )
+  ipcMain.handle(
+    'files:create-local',
+    (_e, projectId: string, relPath: string, initialContent?: string) =>
+      orchestrator.createLocalFile(projectId, relPath, initialContent)
+  )
+  ipcMain.handle('files:mkdir-local', (_e, projectId: string, relDir: string) =>
+    orchestrator.createLocalDir(projectId, relDir)
+  )
+  ipcMain.handle(
+    'files:rename-local',
+    (_e, projectId: string, oldRelPath: string, newRelPath: string) =>
+      orchestrator.renameLocal(projectId, oldRelPath, newRelPath)
+  )
+  ipcMain.handle('files:delete-local', (_e, projectId: string, relPath: string) =>
+    orchestrator.deleteLocal(projectId, relPath)
   )
   ipcMain.handle('files:delete-remote', (_e, projectId: string, relPath: string, isDir: boolean) =>
     orchestrator.deleteRemote(projectId, relPath, isDir)
@@ -184,6 +212,11 @@ export function registerIpcHandlers(
   ipcMain.handle('git:commit-files', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitCommitFiles(projectId, commitHash)
   )
+  ipcMain.handle(
+    'git:commit-diff',
+    (_e, projectId: string, commitHash: string, relPath: string, oldPath?: string) =>
+      orchestrator.gitCommitFileDiff(projectId, commitHash, relPath, oldPath)
+  )
   ipcMain.handle('git:diff', (_e, projectId: string, relPath: string, staged: boolean) =>
     orchestrator.gitFileDiff(projectId, relPath, staged)
   )
@@ -192,6 +225,24 @@ export function registerIpcHandlers(
   )
   ipcMain.handle('git:upload-commit', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitUploadCommitToSftp(projectId, commitHash)
+  )
+
+  // Built-in SSH Terminal
+  ipcMain.handle('ssh:status', (_e, projectId: string) => orchestrator.getSshStatus(projectId))
+  ipcMain.handle('ssh:connect', (_e, projectId: string, cols?: number, rows?: number) =>
+    orchestrator.connectSshTerminal(projectId, cols, rows)
+  )
+  ipcMain.handle('ssh:write', (_e, projectId: string, data: string) =>
+    orchestrator.writeSshTerminal(projectId, data)
+  )
+  ipcMain.handle('ssh:resize', (_e, projectId: string, cols: number, rows: number) =>
+    orchestrator.resizeSshTerminal(projectId, cols, rows)
+  )
+  ipcMain.handle('ssh:clear-history', (_e, projectId: string) =>
+    orchestrator.clearSshTerminalHistory(projectId)
+  )
+  ipcMain.handle('ssh:disconnect', (_e, projectId: string) =>
+    orchestrator.disconnectSshTerminal(projectId)
   )
 
   // App Auto-Updater (GitHub Releases)

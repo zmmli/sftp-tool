@@ -13,6 +13,7 @@ import type {
   RemoteBrowseResult,
   SftpConnectionConfig
 } from '../../shared/types'
+import type { HostKeyStore } from './hostKeyStore'
 import type { IgnoreEngine } from './ignoreEngine'
 import { joinRemotePath, normalizeRemotePath, remoteDirname, resolveLocalPath } from './pathUtils'
 
@@ -47,6 +48,20 @@ interface BrowseSessionEntry {
 export class SftpManager extends EventEmitter {
   private sessions = new Map<string, SessionEntry>()
   private browseSession: BrowseSessionEntry | null = null
+  private hostKeys?: HostKeyStore
+
+  constructor(hostKeys?: HostKeyStore) {
+    super()
+    this.hostKeys = hostKeys
+  }
+
+  private enrichConnectError(sftp: SftpConnectionConfig, err: unknown): Error {
+    const mismatch = this.hostKeys?.consumeMismatchMessage(sftp.host, sftp.port || 22)
+    if (mismatch) {
+      return new Error(mismatch)
+    }
+    return err instanceof Error ? err : new Error(String(err))
+  }
 
   private buildConnectOptions(sftp: SftpConnectionConfig): Record<string, unknown> {
     const opts: Record<string, unknown> = {
@@ -58,6 +73,13 @@ export class SftpManager extends EventEmitter {
       retry_minTimeout: 1000,
       keepaliveInterval: 15000,
       keepaliveCountMax: 4
+    }
+
+    if (this.hostKeys) {
+      const store = this.hostKeys
+      const host = sftp.host
+      const port = sftp.port || 22
+      opts.hostVerifier = (key: Buffer | string) => store.verify(host, port, key)
     }
 
     if (sftp.authType === 'privateKey') {
@@ -129,9 +151,10 @@ export class SftpManager extends EventEmitter {
       } catch {
         // ignore cleanup error
       }
+      const enriched = this.enrichConnectError(sftp, err)
       return {
         ok: false,
-        message: err instanceof Error ? err.message : String(err)
+        message: enriched.message
       }
     }
   }
@@ -195,9 +218,9 @@ export class SftpManager extends EventEmitter {
         this.setState(project.id, 'connected')
         this.emit('reconnected', { projectId: project.id })
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        this.setState(project.id, 'error', msg)
-        throw err
+        const enriched = this.enrichConnectError(project.sftp, err)
+        this.setState(project.id, 'error', enriched.message)
+        throw enriched
       } finally {
         currentSession.connectPromise = undefined
       }
@@ -305,7 +328,11 @@ export class SftpManager extends EventEmitter {
 
     const client = new SftpClient()
     const opts = this.buildConnectOptions(sftp)
-    await client.connect(opts)
+    try {
+      await client.connect(opts)
+    } catch (err) {
+      throw this.enrichConnectError(sftp, err)
+    }
 
     let homePath = '/'
     try {

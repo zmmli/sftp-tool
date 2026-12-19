@@ -255,3 +255,161 @@
 .md-preview del {
   color: rgb(var(--ios-tertiary));
 }
+
+/* ==================== Syntax Highlighting (Sublime-inspired Light & Monokai Dark) ==================== */
+.hljs-code {
+  color: #24292f;
+}
+
+.hljs-code .hljs-comment,
+.hljs-code .hljs-quote {
+  color: #6a737d;
+  font-style: italic;
+}
+
+.hljs-code .hljs-keyword,
+.hljs-code .hljs-selector-tag,
+.hljs-code .hljs-doctag,
+.hljs-code .hljs-meta-keyword {
+  color: #cf222e;
+  font-weight: 500;
+}
+
+.hljs-code .hljs-string,
+.hljs-code .hljs-regexp,
+.hljs-code .hljs-template-tag,
+.hljs-code .hljs-addition {
+  color: #0a7b3e;
+}
+
+.hljs-code .hljs-number,
+.hljs-code .hljs-literal,
+.hljs-code .hljs-symbol,
+.hljs-code .hljs-bullet {
+  color: #7c3aed;
+}
+
+.hljs-code .hljs-title,
+.hljs-code .hljs-section,
+.hljs-code .hljs-title.function_,
+.hljs-code .hljs-selector-id {
+  color: #1d63b8;
+}
+
+.hljs-code .hljs-type,
+.hljs-code .hljs-title.class_,
+.hljs-code .hljs-built_in,
+.hljs-code .hljs-class .hljs-title {
+  color: #0e7490;
+}
+
+.hljs-code .hljs-attr,
+.hljs-code .hljs-attribute,
+.hljs-code .hljs-property,
+.hljs-code .hljs-variable,
+.hljs-code .hljs-template-variable {
+  color: #b45309;
+}
+
+.hljs-code .hljs-tag,
+.hljs-code .hljs-name {
+  color: #c2255c;
+}
+
+.hljs-code .hljs-meta,
+.hljs-code .hljs-params {
+  color: #4b5563;
+}
+
+/* Dark Mode: Authentic Sublime Monokai Palette */
+.dark .hljs-code {
+  color: #f8f8f2;
+}
+
+.dark .hljs-code .hljs-comment,
+.dark .hljs-code .hljs-quote {
+  color: #75715e;
+  font-style: italic;
+}
+
+.dark .hljs-code .hljs-keyword,
+.dark .hljs-code .hljs-selector-tag,
+.dark .hljs-code .hljs-doctag,
+.dark .hljs-code .hljs-meta-keyword {
+  color: #f92672;
+  font-weight: 500;
+}
+
+.dark .hljs-code .hljs-string,
+.dark .hljs-code .hljs-regexp,
+.dark .hljs-code .hljs-template-tag {
+  color: #e6db74;
+}
+
+.dark .hljs-code .hljs-number,
+.dark .hljs-code .hljs-literal,
+.dark .hljs-code .hljs-symbol,
+.dark .hljs-code .hljs-bullet {
+  color: #ae81ff;
+}
+
+.dark .hljs-code .hljs-title,
+.dark .hljs-code .hljs-section,
+.dark .hljs-code .hljs-title.function_,
+.dark .hljs-code .hljs-selector-id,
+.dark .hljs-code .hljs-attribute,
+.dark .hljs-code .hljs-attr {
+  color: #a6e22e;
+}
+
+.dark .hljs-code .hljs-type,
+.dark .hljs-code .hljs-title.class_,
+.dark .hljs-code .hljs-built_in,
+.dark .hljs-code .hljs-class .hljs-title {
+  color: #66d9ef;
+  font-style: italic;
+}
+
+.dark .hljs-code .hljs-variable,
+.dark .hljs-code .hljs-template-variable,
+.dark .hljs-code .hljs-params {
+  color: #fd971f;
+}
+
+.dark .hljs-code .hljs-tag,
+.dark .hljs-code .hljs-name {
+  color: #f92672;
+}
+
+.dark .hljs-code .hljs-property {
+  color: #66d9ef;
+}
+
+.dark .hljs-code .hljs-meta {
+  color: #a6a28c;
+}
+
+/* Diff empty diagonal hatch filler */
+.diff-empty-cell {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(128, 128, 128, 0.06) 5px,
+    rgba(128, 128, 128, 0.06) 10px
+  );
+}
+
+/* Sublime Editor CodeMirror polish */
+.sublime-cm-host .cm-editor {
+  height: 100%;
+  outline: none !important;
+  font-family: 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.sublime-cm-host .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+}

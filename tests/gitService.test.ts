@@ -89,6 +89,17 @@ describe('GitService end-to-end operations', () => {
     expect(commitFiles).toHaveLength(1)
     expect(commitFiles[0].path).toBe('app.ts')
 
+    // 7b. Inspect historical commit file diff (both normal commit and initial root commit)
+    const commitDiff = await git.getCommitFileDiff(repoDir, log[0].hash, 'app.ts')
+    expect(commitDiff.identical).toBe(false)
+    expect(commitDiff.rows.some((r) => r.leftText === 'export const v = 1;')).toBe(true)
+    expect(commitDiff.rows.some((r) => r.rightText === 'export const v = 3;')).toBe(true)
+
+    const rootCommitDiff = await git.getCommitFileDiff(repoDir, log[1].hash, 'app.ts')
+    expect(rootCommitDiff.identical).toBe(false)
+    expect(rootCommitDiff.oldLabel).toContain('初始提交前')
+    expect(rootCommitDiff.rows.some((r) => r.rightText === 'export const v = 1;')).toBe(true)
+
     await git.checkoutBranch(repoDir, defaultBranch)
     expect(fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8').trim()).toBe('export const v = 1;')
   })

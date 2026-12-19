@@ -19,6 +19,23 @@ interface GithubReleaseApiPayload {
   published_at?: string
 }
 
+function sanitizeGithubReleaseUrl(candidate?: string): string {
+  if (!candidate) return RELEASES_PAGE_URL
+  try {
+    const parsed = new URL(candidate)
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'github.com' &&
+      parsed.pathname.toLowerCase().startsWith(`/${GITHUB_OWNER}/${GITHUB_REPO}`.toLowerCase())
+    ) {
+      return parsed.toString()
+    }
+  } catch {
+    // fallback to default releases page
+  }
+  return RELEASES_PAGE_URL
+}
+
 export class UpdaterService extends EventEmitter {
   private state: UpdateState
   private onBeforeInstall: () => Promise<void>
@@ -210,7 +227,7 @@ export class UpdaterService extends EventEmitter {
           releaseName: data.name || tag,
           releaseNotes: normalizeReleaseNotes(data.body),
           releaseDate: data.published_at,
-          releaseUrl: data.html_url || RELEASES_PAGE_URL,
+          releaseUrl: sanitizeGithubReleaseUrl(data.html_url),
           error: undefined,
           message: `发现新版本 v${latestVer}`
         })
@@ -218,7 +235,7 @@ export class UpdaterService extends EventEmitter {
         this.patchState({
           status: 'not-available',
           latestVersion: latestVer || this.state.currentVersion,
-          releaseUrl: data.html_url || RELEASES_PAGE_URL,
+          releaseUrl: sanitizeGithubReleaseUrl(data.html_url),
           error: undefined,
           message: `当前已是最新版本 (v${this.state.currentVersion})`
         })
@@ -269,6 +286,6 @@ export class UpdaterService extends EventEmitter {
   }
 
   public async openReleasePage(): Promise<void> {
-    await shell.openExternal(this.state.releaseUrl || RELEASES_PAGE_URL)
+    await shell.openExternal(sanitizeGithubReleaseUrl(this.state.releaseUrl))
   }
 }

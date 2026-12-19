@@ -1,10 +1,13 @@
 import fs from 'fs'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { pathToFileURL } from 'url'
-import { BrowserWindow, app, net, protocol, safeStorage } from 'electron'
+import { BrowserWindow, app, net, protocol, safeStorage, shell } from 'electron'
 import { registerIpcHandlers } from './ipc'
-import { resolveLocalPath } from './services/pathUtils'
+import { HostKeyStore } from './services/hostKeyStore'
+import { assertRealPathInsideRoot, resolveLocalPath } from './services/pathUtils'
 import { ProjectStore, type SecretCipher } from './services/projectStore'
+import { SftpManager } from './services/sftpManager'
+import { SshTerminalService } from './services/sshTerminalService'
 import { SyncOrchestrator } from './services/syncOrchestrator'
 import { UpdaterService } from './services/updaterService'
 import { TrayManager } from './tray'
@@ -62,7 +65,45 @@ function resolveAppIconPath(): string | undefined {
   return candidates.find((p) => fs.existsSync(p))
 }
 
-function createWindow(): void {
+function applyAutoLaunchSetting(enabled: boolean): void {
+  // Only register Windows/macOS login item for packaged app so dev Electron binary isn't registered
+  if (!app.isPackaged) return
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      args: ['--autostart']
+    })
+  } catch {
+    // ignore OS login item errors
+  }
+}
+
+function isSafeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:'
+  } catch {
+    return false
+  }
+}
+
+function isAllowedAppNavigation(targetUrl: string): boolean {
+  try {
+    if (process.env.ELECTRON_RENDERER_URL) {
+      const devOrigin = new URL(process.env.ELECTRON_RENDERER_URL).origin
+      return new URL(targetUrl).origin === devOrigin
+    }
+    const parsed = new URL(targetUrl)
+    if (parsed.protocol !== 'file:') return false
+    const allowedRendererDir = resolve(__dirname, '../renderer')
+    const targetPath = resolve(decodeURIComponent(parsed.pathname).replace(/^\/([a-zA-Z]:)/, '$1'))
+    return targetPath.toLowerCase().startsWith(allowedRendererDir.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+function createWindow(startHidden = false): void {
   const initialTheme = orchestrator?.getSettings().theme ?? 'light'
   const appIconPath = resolveAppIconPath()
   mainWindow = new BrowserWindow({
@@ -80,12 +121,31 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
+  // Block external navigation inside the Electron window so preload APIs are never exposed to external origins
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedAppNavigation(url)) return
+    event.preventDefault()
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url)
+    }
+  })
+
+  // Block window.open / target="_blank" popup windows and open safe http(s) links in system browser
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
   mainWindow.on('ready-to-show', () => {
-    mainWindow?.show()
+    if (!startHidden) {
+      mainWindow?.show()
+    }
   })
 
   mainWindow.on('maximize', () => {
@@ -125,8 +185,18 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.sftptool.autosync')
 
-    const store = new ProjectStore(app.getPath('userData'), createElectronCipher())
-    orchestrator = new SyncOrchestrator(store)
+    const userDataDir = app.getPath('userData')
+    const store = new ProjectStore(userDataDir, createElectronCipher())
+    const hostKeys = new HostKeyStore(userDataDir)
+    const sftpManager = new SftpManager(hostKeys)
+    const sshService = new SshTerminalService(hostKeys)
+    orchestrator = new SyncOrchestrator(store, sftpManager, undefined, sshService, hostKeys)
+
+    const initialSettings = orchestrator.getSettings()
+    applyAutoLaunchSetting(Boolean(initialSettings.autoLaunch))
+    orchestrator.on('settings-changed', (nextSettings) => {
+      applyAutoLaunchSetting(Boolean(nextSettings.autoLaunch))
+    })
 
     // Serve project-scoped local assets (e.g. images embedded in Markdown preview) safely
     protocol.handle('local-asset', async (request) => {
@@ -143,6 +213,11 @@ if (!gotSingleInstanceLock) {
           return new Response('Not Found', { status: 404 })
         }
         const absPath = resolveLocalPath(project.localPath, relPath)
+        assertRealPathInsideRoot(project.localPath, absPath)
+        const st = fs.statSync(absPath)
+        if (!st.isFile()) {
+          return new Response('Forbidden', { status: 403 })
+        }
         return await net.fetch(pathToFileURL(absPath).toString())
       } catch {
         return new Response('Not Found', { status: 404 })
@@ -164,7 +239,14 @@ if (!gotSingleInstanceLock) {
       }
     )
     trayManager.init()
-    createWindow()
+    const launchedByAutostart = process.argv.includes('--autostart')
+    const startHidden = launchedByAutostart && initialSettings.minimizeToTray
+    createWindow(startHidden)
+
+    // Auto-connect any projects configured with "autoConnectOnStartup"
+    setTimeout(() => {
+      void orchestrator?.connectStartupProjects()
+    }, 800)
 
     // Silently check GitHub Releases 5 seconds after startup
     setTimeout(() => {

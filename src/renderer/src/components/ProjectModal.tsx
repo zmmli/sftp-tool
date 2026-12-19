@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import {
   CheckCircle2,
+  Fingerprint,
   FolderOpen,
   FolderSearch,
   KeyRound,
@@ -32,6 +33,7 @@ export const ProjectModal: React.FC = () => {
   const [secret, setSecret] = useState('')
   const [privateKeyPath, setPrivateKeyPath] = useState('')
   const [autoWatch, setAutoWatch] = useState(true)
+  const [autoConnectOnStartup, setAutoConnectOnStartup] = useState(false)
   const [debounceMs, setDebounceMs] = useState('350')
   const [concurrency, setConcurrency] = useState('3')
   const [burstThreshold, setBurstThreshold] = useState('50')
@@ -44,6 +46,7 @@ export const ProjectModal: React.FC = () => {
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [remotePickerOpen, setRemotePickerOpen] = useState(false)
+  const [trustedFingerprint, setTrustedFingerprint] = useState<string | null>(null)
 
   useEffect(() => {
     if (!projectModalOpen) return
@@ -60,6 +63,7 @@ export const ProjectModal: React.FC = () => {
       setSecret('')
       setPrivateKeyPath(editingProject.sftp.privateKeyPath ?? '')
       setAutoWatch(editingProject.sync.autoWatch)
+      setAutoConnectOnStartup(Boolean(editingProject.sync.autoConnectOnStartup))
       setDebounceMs(String(editingProject.sync.debounceMs))
       setConcurrency(String(editingProject.sync.concurrency))
       setBurstThreshold(String(editingProject.sync.burstThreshold))
@@ -77,6 +81,7 @@ export const ProjectModal: React.FC = () => {
       setSecret('')
       setPrivateKeyPath('')
       setAutoWatch(DEFAULT_SYNC_CONFIG.autoWatch)
+      setAutoConnectOnStartup(Boolean(DEFAULT_SYNC_CONFIG.autoConnectOnStartup))
       setDebounceMs(String(DEFAULT_SYNC_CONFIG.debounceMs))
       setConcurrency(String(DEFAULT_SYNC_CONFIG.concurrency))
       setBurstThreshold(String(DEFAULT_SYNC_CONFIG.burstThreshold))
@@ -85,6 +90,23 @@ export const ProjectModal: React.FC = () => {
       setIgnoreText(DEFAULT_IGNORE_PATTERNS.join('\n'))
     }
   }, [projectModalOpen, editingProject])
+
+  useEffect(() => {
+    if (!projectModalOpen) return
+    const h = host.trim()
+    const p = Number(port) || 22
+    if (!h) {
+      setTrustedFingerprint(null)
+      return
+    }
+    let cancelled = false
+    void window.sftpApi.getHostKeyFingerprint(h, p).then((fp) => {
+      if (!cancelled) setTrustedFingerprint(fp)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [projectModalOpen, host, port, testResult])
 
   if (!projectModalOpen) return null
 
@@ -175,6 +197,7 @@ export const ProjectModal: React.FC = () => {
         },
         sync: {
           autoWatch,
+          autoConnectOnStartup,
           debounceMs: Math.max(100, Number(debounceMs) || 350),
           concurrency: Math.min(10, Math.max(1, Number(concurrency) || 3)),
           burstThreshold: Math.max(10, Number(burstThreshold) || 50),
@@ -414,6 +437,33 @@ export const ProjectModal: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {trustedFingerprint && (
+                <div className="pt-2 border-t border-ios-border flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 min-w-0 text-ios-secondary">
+                    <Fingerprint className="w-3.5 h-3.5 text-ios-green shrink-0" />
+                    <span className="shrink-0">已信任 SSH 指纹：</span>
+                    <span className="font-mono text-ios-label truncate" title={trustedFingerprint}>
+                      {trustedFingerprint}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = window.confirm(
+                        `确定重置 ${host.trim()}:${Number(port) || 22} 的已信任 SSH 主机指纹吗？（仅在服务器重装或更换密钥时使用）`
+                      )
+                      if (!ok) return
+                      await window.sftpApi.resetHostKey(host.trim(), Number(port) || 22)
+                      setTrustedFingerprint(null)
+                      setTestResult({ ok: true, message: '已重置 SSH 信任指纹，下次连接将重新记录' })
+                    }}
+                    className="px-2.5 py-0.5 rounded-full bg-ios-orange/14 hover:bg-ios-orange/22 text-[#c96a00] dark:text-[#ff9f0a] font-medium shrink-0 transition"
+                  >
+                    重置信任指纹
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 
@@ -458,6 +508,20 @@ export const ProjectModal: React.FC = () => {
               </div>
 
               <div className="divide-y divide-ios-border rounded-xl bg-ios-bg border border-ios-border px-3.5">
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-ios-label">软件启动时自动连接并监听</div>
+                    <div className="text-[11px] text-ios-tertiary">
+                      配合「开机自动启动」实现开机后零手动干预实时同步
+                    </div>
+                  </div>
+                  <IosSwitch
+                    size="sm"
+                    checked={autoConnectOnStartup}
+                    onChange={setAutoConnectOnStartup}
+                  />
+                </div>
+
                 <div className="py-2.5 flex items-center justify-between gap-3">
                   <div>
                     <div className="font-medium text-ios-label">连接后自动开启本地外部监听</div>

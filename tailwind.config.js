@@ -22,6 +22,15 @@ module.exports = {
           border: 'var(--ios-border)'
         }
       },
+      opacity: {
+        8: '0.08',
+        12: '0.12',
+        14: '0.14',
+        18: '0.18',
+        22: '0.22',
+        24: '0.24',
+        92: '0.92'
+      },
       boxShadow: {
         'ios-card': '0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.04)',
         'ios-float': '0 12px 36px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06)',

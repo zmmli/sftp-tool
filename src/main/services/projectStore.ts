@@ -33,11 +33,13 @@ interface StoreFileSchema {
 
 const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
+  autoLaunch: false,
   notifyOnError: true,
   linkPaneNavigation: true,
   theme: 'light',
   markdownImageDirMode: 'relative-assets',
-  markdownCustomImageDir: 'assets/images'
+  markdownCustomImageDir: 'assets/images',
+  markdownImageNamePattern: '{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}'
 }
 
 export class ProjectStore {

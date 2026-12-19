@@ -22,6 +22,8 @@ import type {
   SavedMarkdownImageResult,
   SaveMarkdownImageRequest,
   SftpConnectionConfig,
+  SshTerminalState,
+  SshTerminalStatus,
   SyncLogEntry,
   UpdateState
 } from '../shared/types'
@@ -67,6 +69,10 @@ export const api = {
     remoteDirPath: string
   ): Promise<string> => ipcRenderer.invoke('sftp:browse-mkdir', projectId, sftp, remoteDirPath),
   closeBrowseSession: (): Promise<void> => ipcRenderer.invoke('sftp:browse-close'),
+  getHostKeyFingerprint: (host: string, port: number): Promise<string | null> =>
+    ipcRenderer.invoke('sftp:host-key-get', host, port),
+  resetHostKey: (host: string, port: number): Promise<boolean> =>
+    ipcRenderer.invoke('sftp:host-key-reset', host, port),
   updateProjectRemotePath: (projectId: string, remotePath: string): Promise<ProjectConfig> =>
     ipcRenderer.invoke('projects:update-remote-path', projectId, remotePath),
   connectProject: (projectId: string): Promise<ProjectRuntimeStatus> =>
@@ -93,8 +99,21 @@ export const api = {
     force = true
   ): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('files:upload', projectId, relPaths, force),
+  uploadFileNow: (projectId: string, relPath: string): Promise<void> =>
+    ipcRenderer.invoke('files:upload-now', projectId, relPath),
   downloadFile: (projectId: string, relPath: string): Promise<void> =>
     ipcRenderer.invoke('files:download', projectId, relPath),
+  createLocalFile: (
+    projectId: string,
+    relPath: string,
+    initialContent?: string
+  ): Promise<string> => ipcRenderer.invoke('files:create-local', projectId, relPath, initialContent),
+  createLocalDir: (projectId: string, relDir: string): Promise<string> =>
+    ipcRenderer.invoke('files:mkdir-local', projectId, relDir),
+  renameLocal: (projectId: string, oldRelPath: string, newRelPath: string): Promise<string> =>
+    ipcRenderer.invoke('files:rename-local', projectId, oldRelPath, newRelPath),
+  deleteLocal: (projectId: string, relPath: string): Promise<void> =>
+    ipcRenderer.invoke('files:delete-local', projectId, relPath),
   deleteRemote: (projectId: string, relPath: string, isDir: boolean): Promise<void> =>
     ipcRenderer.invoke('files:delete-remote', projectId, relPath, isDir),
   mkdirRemote: (projectId: string, relDir: string): Promise<void> =>
@@ -179,12 +198,38 @@ export const api = {
     ipcRenderer.invoke('git:log', projectId, limit),
   gitCommitFiles: (projectId: string, commitHash: string): Promise<GitCommitFile[]> =>
     ipcRenderer.invoke('git:commit-files', projectId, commitHash),
+  gitCommitFileDiff: (
+    projectId: string,
+    commitHash: string,
+    relPath: string,
+    oldPath?: string
+  ): Promise<GitDiffResult> =>
+    ipcRenderer.invoke('git:commit-diff', projectId, commitHash, relPath, oldPath),
   gitFileDiff: (projectId: string, relPath: string, staged: boolean): Promise<GitDiffResult> =>
     ipcRenderer.invoke('git:diff', projectId, relPath, staged),
   gitUploadChangesToSftp: (projectId: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-changes', projectId),
   gitUploadCommitToSftp: (projectId: string, commitHash: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-commit', projectId, commitHash),
+
+  // Built-in SSH Terminal
+  sshStatus: (projectId: string): Promise<SshTerminalStatus> =>
+    ipcRenderer.invoke('ssh:status', projectId),
+  sshConnect: (projectId: string, cols?: number, rows?: number): Promise<SshTerminalStatus> =>
+    ipcRenderer.invoke('ssh:connect', projectId, cols, rows),
+  sshWrite: (projectId: string, data: string): Promise<void> =>
+    ipcRenderer.invoke('ssh:write', projectId, data),
+  sshResize: (projectId: string, cols: number, rows: number): Promise<void> =>
+    ipcRenderer.invoke('ssh:resize', projectId, cols, rows),
+  sshClearHistory: (projectId: string): Promise<void> =>
+    ipcRenderer.invoke('ssh:clear-history', projectId),
+  sshDisconnect: (projectId: string): Promise<void> =>
+    ipcRenderer.invoke('ssh:disconnect', projectId),
+  onSshData: (cb: (payload: { projectId: string; data: string }) => void): Unsubscribe =>
+    subscribe('event:ssh-data', cb),
+  onSshState: (
+    cb: (payload: { projectId: string; state: SshTerminalState; error?: string }) => void
+  ): Unsubscribe => subscribe('event:ssh-state', cb),
 
   // Auto-Updater (GitHub Releases)
   getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke('updater:state'),
@@ -225,7 +270,16 @@ export const api = {
   onRemoteChanged: (cb: (payload: { projectId: string; relPath: string }) => void): Unsubscribe =>
     subscribe('event:remote-changed', cb),
   onProjectsChanged: (cb: (projects: ProjectConfig[]) => void): Unsubscribe =>
-    subscribe('event:projects-changed', cb)
+    subscribe('event:projects-changed', cb),
+  onTaskError: (
+    cb: (payload: {
+      projectId: string
+      projectName: string
+      relPath: string
+      error: string
+      attempts?: number
+    }) => void
+  ): Unsubscribe => subscribe('event:task-error', cb)
 }
 
 export type ElectronApi = typeof api

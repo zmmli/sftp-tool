@@ -18,14 +18,20 @@ interface InternalTask {
   force: boolean
   status: 'queued' | 'running' | 'failed'
   attempts: number
+  autoRetries: number
+  retryAt?: number
+  retryTimer?: NodeJS.Timeout
   enqueuedAt: string
   error?: string
   dirtyAfterRun?: boolean
 }
 
+const DEFAULT_AUTO_RETRY_DELAYS = [1500, 3000, 6000]
+
 export class UploadQueue extends EventEmitter {
   private project: ProjectConfig
   private sftpManager: SftpManager
+  private autoRetryDelays: number[]
   private tasks = new Map<string, InternalTask>()
   private activeCount = 0
   private paused = false
@@ -35,10 +41,15 @@ export class UploadQueue extends EventEmitter {
   private fileBadges = new Map<string, FileSyncBadge>()
   private lastSyncAt?: string
 
-  constructor(project: ProjectConfig, sftpManager: SftpManager) {
+  constructor(
+    project: ProjectConfig,
+    sftpManager: SftpManager,
+    options?: { autoRetryDelays?: number[] }
+  ) {
     super()
     this.project = project
     this.sftpManager = sftpManager
+    this.autoRetryDelays = options?.autoRetryDelays ?? DEFAULT_AUTO_RETRY_DELAYS
   }
 
   public updateProject(project: ProjectConfig): void {
@@ -154,6 +165,11 @@ export class UploadQueue extends EventEmitter {
 
     const existing = this.tasks.get(cleanRel)
     if (existing) {
+      if (existing.retryTimer) {
+        clearTimeout(existing.retryTimer)
+        existing.retryTimer = undefined
+      }
+      existing.retryAt = undefined
       if (existing.status === 'running') {
         existing.dirtyAfterRun = true
         existing.action = action
@@ -162,6 +178,7 @@ export class UploadQueue extends EventEmitter {
         existing.action = action
         existing.force = existing.force || force
         existing.status = 'queued'
+        existing.autoRetries = 0
         existing.error = undefined
         existing.enqueuedAt = new Date().toISOString()
       }
@@ -174,6 +191,7 @@ export class UploadQueue extends EventEmitter {
         force,
         status: 'queued',
         attempts: 0,
+        autoRetries: 0,
         enqueuedAt: new Date().toISOString()
       })
     }
@@ -186,7 +204,13 @@ export class UploadQueue extends EventEmitter {
   public retryFailed(taskId?: string): void {
     let retried = 0
     for (const task of this.tasks.values()) {
-      if (task.status === 'failed' && (!taskId || task.id === taskId)) {
+      if ((task.status === 'failed' || task.retryTimer) && (!taskId || task.id === taskId)) {
+        if (task.retryTimer) {
+          clearTimeout(task.retryTimer)
+          task.retryTimer = undefined
+        }
+        task.retryAt = undefined
+        task.autoRetries = 0
         task.status = 'queued'
         task.error = undefined
         this.fileBadges.set(task.relPath, 'queued')
@@ -202,6 +226,10 @@ export class UploadQueue extends EventEmitter {
   public clearFailed(): void {
     for (const [key, task] of this.tasks.entries()) {
       if (task.status === 'failed') {
+        if (task.retryTimer) {
+          clearTimeout(task.retryTimer)
+          task.retryTimer = undefined
+        }
         this.tasks.delete(key)
         this.fileBadges.delete(task.relPath)
       }
@@ -209,11 +237,27 @@ export class UploadQueue extends EventEmitter {
     this.emitUpdate()
   }
 
+  public dispose(): void {
+    for (const task of this.tasks.values()) {
+      if (task.retryTimer) {
+        clearTimeout(task.retryTimer)
+        task.retryTimer = undefined
+      }
+      task.retryAt = undefined
+    }
+  }
+
   public onReconnected(): void {
-    // Automatically re-queue failed tasks on reconnect
+    // Automatically re-queue failed or backoff-waiting tasks on reconnect
     let count = 0
     for (const task of this.tasks.values()) {
-      if (task.status === 'failed') {
+      if (task.status === 'failed' || task.retryTimer) {
+        if (task.retryTimer) {
+          clearTimeout(task.retryTimer)
+          task.retryTimer = undefined
+        }
+        task.retryAt = undefined
+        task.autoRetries = 0
         task.status = 'queued'
         task.error = undefined
         this.fileBadges.set(task.relPath, 'queued')
@@ -243,8 +287,11 @@ export class UploadQueue extends EventEmitter {
   }
 
   private findNextQueued(): InternalTask | undefined {
+    const now = Date.now()
     for (const task of this.tasks.values()) {
-      if (task.status === 'queued') return task
+      if (task.status === 'queued' && (!task.retryAt || task.retryAt <= now)) {
+        return task
+      }
     }
     return undefined
   }
@@ -336,22 +383,53 @@ export class UploadQueue extends EventEmitter {
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
-      task.status = 'failed'
-      task.error = errMsg
-      this.fileBadges.set(task.relPath, 'failed')
-      this.emitLog({
-        direction: task.action,
-        level: 'error',
-        relPath: task.relPath,
-        message: `${task.action === 'upload' ? '上传' : '删除'}失败`,
-        error: errMsg
-      })
-      this.emit('task-error', {
-        projectId: this.project.id,
-        projectName: this.project.name,
-        relPath: task.relPath,
-        error: errMsg
-      })
+      const actionLabel = task.action === 'upload' ? '上传' : '删除'
+      const maxAutoRetries = this.autoRetryDelays.length
+
+      if (task.autoRetries < maxAutoRetries) {
+        const delayMs = this.autoRetryDelays[task.autoRetries]
+        task.autoRetries += 1
+        task.status = 'queued'
+        task.retryAt = Date.now() + delayMs
+        const delaySec = (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)
+        task.error = `${errMsg}（${delaySec}s 后自动第 ${task.autoRetries}/${maxAutoRetries} 次重试）`
+        this.fileBadges.set(task.relPath, 'queued')
+        this.emitLog({
+          direction: task.action,
+          level: 'warn',
+          relPath: task.relPath,
+          message: `${actionLabel}失败，${delaySec} 秒后自动第 ${task.autoRetries}/${maxAutoRetries} 次重试`,
+          error: errMsg
+        })
+        if (task.retryTimer) clearTimeout(task.retryTimer)
+        task.retryTimer = setTimeout(() => {
+          task.retryTimer = undefined
+          task.retryAt = undefined
+          this.drain()
+        }, delayMs)
+      } else {
+        task.status = 'failed'
+        task.retryAt = undefined
+        task.error = errMsg
+        this.fileBadges.set(task.relPath, 'failed')
+        this.emitLog({
+          direction: task.action,
+          level: 'error',
+          relPath: task.relPath,
+          message:
+            maxAutoRetries > 0
+              ? `${actionLabel}失败（已自动重试 ${maxAutoRetries} 次）`
+              : `${actionLabel}失败`,
+          error: errMsg
+        })
+        this.emit('task-error', {
+          projectId: this.project.id,
+          projectName: this.project.name,
+          relPath: task.relPath,
+          error: errMsg,
+          attempts: task.attempts
+        })
+      }
     } finally {
       this.activeCount -= 1
       this.emitUpdate()

@@ -1,14 +1,15 @@
 import React, { useEffect } from 'react'
-import { FolderPlus, Radar, ShieldCheck } from 'lucide-react'
+import { AlertCircle, CheckCircle2, FolderPlus, Info, Radar, ShieldCheck } from 'lucide-react'
 import appIcon from './assets/app-icon.png'
 import { ActivityDrawer } from './components/ActivityDrawer'
 import { DiffPreviewModal } from './components/DiffPreviewModal'
 import { DualFilePane } from './components/DualFilePane'
+import { EditorWorkspace } from './components/EditorWorkspace'
 import { FullSyncModal } from './components/FullSyncModal'
 import { GitWorkspace } from './components/GitWorkspace'
-import { MarkdownWorkspace } from './components/MarkdownWorkspace'
 import { ProjectModal } from './components/ProjectModal'
 import { ProjectSidebar } from './components/ProjectSidebar'
+import { SshTerminalWorkspace } from './components/SshTerminalWorkspace'
 import { TopBar } from './components/TopBar'
 import { UpdateModal } from './components/UpdateModal'
 import { useAppStore } from './store/useAppStore'
@@ -58,8 +59,10 @@ export default function App(): React.ReactElement {
           {activeProject ? (
             activeView === 'git' ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
-            ) : activeView === 'markdown' ? (
-              <MarkdownWorkspace project={activeProject} status={activeStatus} />
+            ) : activeView === 'editor' ? (
+              <EditorWorkspace project={activeProject} status={activeStatus} />
+            ) : activeView === 'terminal' ? (
+              <SshTerminalWorkspace project={activeProject} />
             ) : (
               <DualFilePane project={activeProject} status={activeStatus} />
             )
@@ -122,18 +125,25 @@ export default function App(): React.ReactElement {
       <FullSyncModal />
       <UpdateModal />
 
-      {/* Apple Dynamic-Island style floating Toast */}
+      {/* High-contrast floating Toast (clear in both Light & Dark themes) */}
       {toast && (
         <div
-          className={`fixed bottom-12 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full shadow-ios-float border text-xs font-medium backdrop-blur-xl transition-all ${
+          className={`fixed bottom-12 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full shadow-ios-float border text-xs font-medium inline-flex items-center gap-2 max-w-[80vw] transition-all ${
             toast.type === 'error'
-              ? 'bg-ios-red text-white border-white/15'
+              ? 'bg-[#dc2626] text-white border-[#b91c1c]'
               : toast.type === 'success'
-                ? 'bg-[#1c1c1e]/92 dark:bg-[#f5f5f7]/95 text-white dark:text-[#1c1c1e] border-white/10'
-                : 'bg-[#1c1c1e]/90 dark:bg-[#2c2c2e]/95 text-white border-white/10'
+                ? 'bg-[#1c1c1e] dark:bg-[#2c2c2e] text-white border-black/15 dark:border-white/15'
+                : 'bg-[#1c1c1e] dark:bg-[#2c2c2e] text-white border-black/15 dark:border-white/15'
           }`}
         >
-          {toast.text}
+          {toast.type === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 text-white shrink-0" />
+          ) : toast.type === 'success' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#30d158] shrink-0" />
+          ) : (
+            <Info className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+          )}
+          <span className="truncate">{toast.text}</span>
         </div>
       )}
     </div>

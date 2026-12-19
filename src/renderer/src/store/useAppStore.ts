@@ -30,8 +30,8 @@ interface AppStore {
   badgesByProject: Record<string, Record<string, FileSyncBadge>>
   localRefreshTick: number
   remoteRefreshTick: number
-  activeView: 'files' | 'markdown' | 'git'
-  activeMarkdownPathByProject: Record<string, string | null>
+  activeView: 'files' | 'editor' | 'git' | 'terminal'
+  activeEditorPathByProject: Record<string, string | null>
   gitStatusByProject: Record<string, GitStatusResult>
   gitShieldBannerByProject: Record<string, string | null>
   updateState: UpdateState | null
@@ -79,8 +79,8 @@ interface AppStore {
   showToast: (type: ToastMessage['type'], text: string) => void
   bumpLocalRefresh: () => void
   bumpRemoteRefresh: () => void
-  setActiveView: (view: 'files' | 'markdown' | 'git') => void
-  openMarkdownFile: (projectId: string, relPath: string | null) => void
+  setActiveView: (view: 'files' | 'editor' | 'git' | 'terminal') => void
+  openFileInEditor: (projectId: string, relPath: string | null) => void
   updateProjectRemotePath: (projectId: string, remotePath: string) => Promise<void>
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
   setGitShieldBanner: (projectId: string, message: string | null) => void
@@ -98,11 +98,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
   statuses: {},
   settings: {
     minimizeToTray: true,
+    autoLaunch: false,
     notifyOnError: true,
     linkPaneNavigation: true,
     theme: 'light',
     markdownImageDirMode: 'relative-assets',
-    markdownCustomImageDir: 'assets/images'
+    markdownCustomImageDir: 'assets/images',
+    markdownImageNamePattern: '{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}'
   },
   logsByProject: {},
   queueByProject: {},
@@ -110,7 +112,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   localRefreshTick: 0,
   remoteRefreshTick: 0,
   activeView: 'files',
-  activeMarkdownPathByProject: {},
+  activeEditorPathByProject: {},
   gitStatusByProject: {},
   gitShieldBannerByProject: {},
   updateState: null,
@@ -145,10 +147,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bumpLocalRefresh: () => set((s) => ({ localRefreshTick: s.localRefreshTick + 1 })),
   bumpRemoteRefresh: () => set((s) => ({ remoteRefreshTick: s.remoteRefreshTick + 1 })),
   setActiveView: (view) => set({ activeView: view }),
-  openMarkdownFile: (projectId, relPath) =>
+  openFileInEditor: (projectId, relPath) =>
     set((s) => ({
-      activeView: 'markdown',
-      activeMarkdownPathByProject: { ...s.activeMarkdownPathByProject, [projectId]: relPath }
+      activeView: 'editor',
+      activeEditorPathByProject: { ...s.activeEditorPathByProject, [projectId]: relPath }
     })),
   updateProjectRemotePath: async (projectId, remotePath) => {
     const updated = await window.sftpApi.updateProjectRemotePath(projectId, remotePath)
@@ -247,6 +249,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }),
       api.onUpdateState((updateState) => {
         set({ updateState })
+      }),
+      api.onTaskError(({ projectName, relPath, error }) => {
+        get().showToast('error', `上传失败（${projectName}）${relPath}：${error}`)
       })
     ]
 

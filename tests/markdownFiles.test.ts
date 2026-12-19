@@ -5,9 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { IgnoreEngine } from '../src/main/services/ignoreEngine'
 import {
   copyMarkdownImage,
+  createLocalDir,
+  createLocalFile,
   createMarkdownFile,
+  deleteLocalPath,
   listMarkdownFiles,
   readLocalTextFile,
+  renameLocalPath,
+  renderImageNamePattern,
   saveMarkdownImage,
   writeLocalTextFile
 } from '../src/main/services/localFiles'
@@ -121,5 +126,72 @@ describe('Markdown local file & image paste services', () => {
     expect(res.savedRelPath).toBe('docs/assets/arch-cover.png')
     expect(res.markdownPath).toBe('./assets/arch-cover.png')
     expect(fs.existsSync(res.fullPath)).toBe(true)
+  })
+
+  it('renames pasted and copied images using customizable timestamp + random patterns', async () => {
+    const fixedDate = new Date(2026, 11, 19, 13, 55, 15) // 2026-12-19 13:55:15
+    const rendered = renderImageNamePattern('{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}', {
+      mdRelPath: 'docs/guide.md',
+      originalName: 'my photo.png',
+      now: fixedDate
+    })
+    expect(rendered).toMatch(/^20261219135515-[a-z0-9]{6}$/)
+
+    const pasted = await saveMarkdownImage(tmpRoot, {
+      mdRelPath: 'docs/guide.md',
+      dataBase64: ONE_PIXEL_PNG_BASE64,
+      mimeType: 'image/png',
+      originalName: 'original-screen.png',
+      imageDirMode: 'relative-assets',
+      imageNamePattern: '{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}'
+    })
+    expect(pasted.savedRelPath).toMatch(/^docs\/assets\/\d{14}-[a-z0-9]{6}\.png$/)
+    expect(pasted.markdownPath).toMatch(/^\.\/assets\/\d{14}-[a-z0-9]{6}\.png$/)
+    expect(fs.existsSync(pasted.fullPath)).toBe(true)
+
+    const externalImg = path.join(externalDir, 'custom-copy.png')
+    fs.writeFileSync(
+      externalImg,
+      Buffer.from(ONE_PIXEL_PNG_BASE64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+    )
+    const copied = await copyMarkdownImage(tmpRoot, {
+      mdRelPath: 'docs/guide.md',
+      sourceFilePath: externalImg,
+      imageDirMode: 'relative-assets',
+      imageNamePattern: '{md}-{YYYY}{MM}{DD}-{rand4}'
+    })
+    expect(copied.savedRelPath).toMatch(/^docs\/assets\/guide-\d{8}-[a-z0-9]{4}\.png$/)
+    expect(fs.existsSync(copied.fullPath)).toBe(true)
+  })
+
+  it('creates arbitrary code files and detects binary files cleanly', async () => {
+    const createdTs = await createLocalFile(tmpRoot, 'src/demo.ts', 'export const ok = true\n')
+    expect(createdTs).toBe('src/demo.ts')
+    const txt = await readLocalTextFile(tmpRoot, createdTs)
+    expect(txt.isBinary).toBe(false)
+    expect(txt.content).toContain('export const ok = true')
+
+    const binPath = path.join(tmpRoot, 'sample.bin')
+    fs.writeFileSync(binPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]))
+    const binRead = await readLocalTextFile(tmpRoot, 'sample.bin')
+    expect(binRead.isBinary).toBe(true)
+    expect(binRead.content).toBe('')
+  })
+
+  it('creates dirs, renames and deletes local files safely while blocking root deletion', async () => {
+    const dir = await createLocalDir(tmpRoot, 'sandbox/sub')
+    expect(dir).toBe('sandbox/sub')
+    expect(fs.existsSync(path.join(tmpRoot, 'sandbox', 'sub'))).toBe(true)
+
+    await createLocalFile(tmpRoot, 'sandbox/sub/old.ts', 'export const x = 1\n')
+    const renamed = await renameLocalPath(tmpRoot, 'sandbox/sub/old.ts', 'sandbox/sub/new.ts')
+    expect(renamed).toBe('sandbox/sub/new.ts')
+    expect(fs.existsSync(path.join(tmpRoot, 'sandbox', 'sub', 'old.ts'))).toBe(false)
+    expect(fs.existsSync(path.join(tmpRoot, 'sandbox', 'sub', 'new.ts'))).toBe(true)
+
+    await deleteLocalPath(tmpRoot, 'sandbox')
+    expect(fs.existsSync(path.join(tmpRoot, 'sandbox'))).toBe(false)
+
+    await expect(deleteLocalPath(tmpRoot, '')).rejects.toThrow('不能删除项目根目录')
   })
 })

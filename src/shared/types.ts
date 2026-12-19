@@ -14,6 +14,7 @@ export interface SftpConnectionConfig {
 
 export interface ProjectSyncConfig {
   autoWatch: boolean
+  autoConnectOnStartup?: boolean
   debounceMs: number
   concurrency: number
   deleteRemote: boolean
@@ -256,6 +257,7 @@ export interface LocalTextFileContent {
   content: string
   size: number
   mtimeMs: number
+  isBinary?: boolean
 }
 
 export interface SaveMarkdownImageRequest {
@@ -265,6 +267,7 @@ export interface SaveMarkdownImageRequest {
   originalName?: string
   imageDirMode?: MarkdownImageDirMode
   customImageDir?: string
+  imageNamePattern?: string
 }
 
 export interface CopyMarkdownImageRequest {
@@ -272,6 +275,7 @@ export interface CopyMarkdownImageRequest {
   sourceFilePath: string
   imageDirMode?: MarkdownImageDirMode
   customImageDir?: string
+  imageNamePattern?: string
 }
 
 export interface SavedMarkdownImageResult {
@@ -281,13 +285,24 @@ export interface SavedMarkdownImageResult {
   size: number
 }
 
+export type SshTerminalState = 'disconnected' | 'connecting' | 'connected' | 'error'
+
+export interface SshTerminalStatus {
+  projectId: string
+  state: SshTerminalState
+  error?: string
+  history?: string
+}
+
 export interface AppSettings {
   minimizeToTray: boolean
+  autoLaunch: boolean
   notifyOnError: boolean
   linkPaneNavigation: boolean
   theme: AppTheme
   markdownImageDirMode: MarkdownImageDirMode
   markdownCustomImageDir: string
+  markdownImageNamePattern: string
 }
 
 export const DEFAULT_IGNORE_PATTERNS: string[] = [
@@ -309,6 +324,7 @@ export const DEFAULT_IGNORE_PATTERNS: string[] = [
 
 export const DEFAULT_SYNC_CONFIG: ProjectSyncConfig = {
   autoWatch: true,
+  autoConnectOnStartup: false,
   debounceMs: 350,
   concurrency: 3,
   deleteRemote: false,
