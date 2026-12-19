@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   UploadCloud,
   X
@@ -36,8 +37,11 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
     activeView,
     gitStatusByProject,
     gitShieldBannerByProject,
+    updateState,
     setActiveView,
     setGitShieldBanner,
+    openUpdateModal,
+    checkForUpdates,
     updateSettings,
     connectProject,
     disconnectProject,
@@ -288,6 +292,29 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
             </>
           )}
 
+          {/* Auto-Update Pill (visible when new version available / downloading / ready) */}
+          {updateState &&
+            (updateState.status === 'available' ||
+              updateState.status === 'downloading' ||
+              updateState.status === 'downloaded') && (
+              <button
+                onClick={openUpdateModal}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition active:scale-[0.97] ${
+                  updateState.status === 'downloaded'
+                    ? 'bg-ios-green text-white shadow-sm'
+                    : 'bg-ios-blue/14 text-ios-blue hover:bg-ios-blue/22'
+                }`}
+                title="点击查看新版本并更新"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {updateState.status === 'downloading'
+                  ? `更新中 ${Math.round(updateState.progress?.percent ?? 0)}%`
+                  : updateState.status === 'downloaded'
+                    ? '重启安装更新'
+                    : `新版本 v${updateState.latestVersion}`}
+              </button>
+            )}
+
           {/* Theme Switcher (iOS Light / Dark) */}
           <button
             onClick={() =>
@@ -360,6 +387,27 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                         checked={settings.linkPaneNavigation}
                         onChange={(v) => void updateSettings({ linkPaneNavigation: v })}
                       />
+                    </div>
+
+                    <div className="h-px bg-ios-border" />
+
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
+                      <div>
+                        <div className="text-xs font-medium text-ios-label">软件更新</div>
+                        <div className="text-[11px] font-mono text-ios-tertiary">
+                          当前 v{updateState?.currentVersion ?? '1.0.0'}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setSettingsOpen(false)
+                          openUpdateModal()
+                          void checkForUpdates(true)
+                        }}
+                        className="px-3 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-xs font-medium transition"
+                      >
+                        检查更新
+                      </button>
                     </div>
                   </div>
                 </div>

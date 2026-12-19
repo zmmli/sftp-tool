@@ -16,7 +16,8 @@ import type {
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
   SftpConnectionConfig,
-  SyncLogEntry
+  SyncLogEntry,
+  UpdateState
 } from '../shared/types'
 
 type Unsubscribe = () => void
@@ -140,6 +141,16 @@ export const api = {
     ipcRenderer.invoke('git:upload-changes', projectId),
   gitUploadCommitToSftp: (projectId: string, commitHash: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-commit', projectId, commitHash),
+
+  // Auto-Updater (GitHub Releases)
+  getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke('updater:state'),
+  checkForUpdates: (manual = true): Promise<UpdateState> =>
+    ipcRenderer.invoke('updater:check', manual),
+  downloadUpdate: (): Promise<UpdateState> => ipcRenderer.invoke('updater:download'),
+  installUpdate: (): Promise<void> => ipcRenderer.invoke('updater:install'),
+  openReleasePage: (): Promise<void> => ipcRenderer.invoke('updater:open-release'),
+  onUpdateState: (cb: (state: UpdateState) => void): Unsubscribe =>
+    subscribe('event:update-state', cb),
 
   // Window Controls (frameless custom titlebar)
   windowMinimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),

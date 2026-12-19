@@ -3,12 +3,14 @@ import { BrowserWindow, app, safeStorage } from 'electron'
 import { registerIpcHandlers } from './ipc'
 import { ProjectStore, type SecretCipher } from './services/projectStore'
 import { SyncOrchestrator } from './services/syncOrchestrator'
+import { UpdaterService } from './services/updaterService'
 import { TrayManager } from './tray'
 
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false
 let orchestrator: SyncOrchestrator | null = null
 let trayManager: TrayManager | null = null
+let updaterService: UpdaterService | null = null
 
 function createElectronCipher(): SecretCipher {
   return {
@@ -94,8 +96,14 @@ if (!gotSingleInstanceLock) {
 
     const store = new ProjectStore(app.getPath('userData'), createElectronCipher())
     orchestrator = new SyncOrchestrator(store)
+    updaterService = new UpdaterService(async () => {
+      isQuitting = true
+      trayManager?.destroy()
+      await orchestrator?.shutdown()
+    })
+    updaterService.init()
 
-    registerIpcHandlers(orchestrator, () => mainWindow)
+    registerIpcHandlers(orchestrator, updaterService, () => mainWindow)
     trayManager = new TrayManager(
       orchestrator,
       () => mainWindow,
@@ -105,6 +113,11 @@ if (!gotSingleInstanceLock) {
     )
     trayManager.init()
     createWindow()
+
+    // Silently check GitHub Releases 5 seconds after startup
+    setTimeout(() => {
+      void updaterService?.checkForUpdates(false)
+    }, 5000)
   })
 
   app.on('before-quit', async () => {

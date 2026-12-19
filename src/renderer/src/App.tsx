@@ -8,6 +8,7 @@ import { GitWorkspace } from './components/GitWorkspace'
 import { ProjectModal } from './components/ProjectModal'
 import { ProjectSidebar } from './components/ProjectSidebar'
 import { TopBar } from './components/TopBar'
+import { UpdateModal } from './components/UpdateModal'
 import { useAppStore } from './store/useAppStore'
 
 export default function App(): React.ReactElement {
@@ -112,6 +113,7 @@ export default function App(): React.ReactElement {
       <ProjectModal />
       <DiffPreviewModal />
       <FullSyncModal />
+      <UpdateModal />
 
       {/* Apple Dynamic-Island style floating Toast */}
       {toast && (

@@ -197,6 +197,36 @@ export interface GitSafeOpResult {
   message: string
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdateDownloadProgress {
+  percent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+}
+
+export interface UpdateState {
+  status: UpdateStatus
+  currentVersion: string
+  latestVersion?: string
+  releaseName?: string
+  releaseNotes?: string
+  releaseDate?: string
+  releaseUrl: string
+  canAutoInstall: boolean
+  progress?: UpdateDownloadProgress
+  message?: string
+  error?: string
+}
+
 export type AppTheme = 'light' | 'dark'
 
 export interface AppSettings {

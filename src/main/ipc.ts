@@ -2,9 +2,11 @@ import { dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import type { AppSettings, ProjectInput, SftpConnectionConfig } from '../shared/types'
 import { resolveLocalPath } from './services/pathUtils'
 import type { SyncOrchestrator } from './services/syncOrchestrator'
+import type { UpdaterService } from './services/updaterService'
 
 export function registerIpcHandlers(
   orchestrator: SyncOrchestrator,
+  updater: UpdaterService,
   getWindow: () => BrowserWindow | null
 ): void {
   const sendToRenderer = (channel: string, payload: unknown): void => {
@@ -21,6 +23,7 @@ export function registerIpcHandlers(
   orchestrator.on('local-changed', (payload) => sendToRenderer('event:local-changed', payload))
   orchestrator.on('remote-changed', (payload) => sendToRenderer('event:remote-changed', payload))
   orchestrator.on('projects-changed', (list) => sendToRenderer('event:projects-changed', list))
+  updater.on('state-change', (state) => sendToRenderer('event:update-state', state))
 
   // Projects & Settings
   ipcMain.handle('projects:list', () => orchestrator.listProjects())
@@ -150,6 +153,15 @@ export function registerIpcHandlers(
   ipcMain.handle('git:upload-commit', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitUploadCommitToSftp(projectId, commitHash)
   )
+
+  // App Auto-Updater (GitHub Releases)
+  ipcMain.handle('updater:state', () => updater.getState())
+  ipcMain.handle('updater:check', (_e, manual?: boolean) =>
+    updater.checkForUpdates(manual ?? true)
+  )
+  ipcMain.handle('updater:download', () => updater.downloadUpdate())
+  ipcMain.handle('updater:install', () => updater.installUpdate())
+  ipcMain.handle('updater:open-release', () => updater.openReleasePage())
 
   // Native Window Controls (for custom frameless Apple-style title bar)
   ipcMain.handle('window:minimize', () => {

@@ -9,7 +9,8 @@ import type {
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
-  SyncLogEntry
+  SyncLogEntry,
+  UpdateState
 } from '@shared/types'
 
 interface ToastMessage {
@@ -32,6 +33,8 @@ interface AppStore {
   activeView: 'files' | 'git'
   gitStatusByProject: Record<string, GitStatusResult>
   gitShieldBannerByProject: Record<string, string | null>
+  updateState: UpdateState | null
+  updateModalOpen: boolean
 
   // Modals
   projectModalOpen: boolean
@@ -78,6 +81,9 @@ interface AppStore {
   setActiveView: (view: 'files' | 'git') => void
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
   setGitShieldBanner: (projectId: string, message: string | null) => void
+  openUpdateModal: () => void
+  closeUpdateModal: () => void
+  checkForUpdates: (manual?: boolean) => Promise<void>
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -101,6 +107,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeView: 'files',
   gitStatusByProject: {},
   gitShieldBannerByProject: {},
+  updateState: null,
+  updateModalOpen: false,
 
   projectModalOpen: false,
   editingProject: null,
@@ -146,13 +154,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((s) => ({
       gitShieldBannerByProject: { ...s.gitShieldBannerByProject, [projectId]: message }
     })),
+  openUpdateModal: () => set({ updateModalOpen: true }),
+  closeUpdateModal: () => set({ updateModalOpen: false }),
+  checkForUpdates: async (manual = true) => {
+    const state = await window.sftpApi.checkForUpdates(manual)
+    set({ updateState: state })
+  },
 
   init: async () => {
     const api = window.sftpApi
-    const [projects, statuses, settings] = await Promise.all([
+    const [projects, statuses, settings, updateState] = await Promise.all([
       api.listProjects(),
       api.getAllStatuses(),
-      api.getSettings()
+      api.getSettings(),
+      api.getUpdateState()
     ])
 
     const initialSelected = projects[0]?.id ?? null
@@ -161,6 +176,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       projects,
       statuses,
       settings,
+      updateState,
       selectedProjectId: initialSelected
     })
 
@@ -208,6 +224,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
             selectedProjectId: exists ? s.selectedProjectId : (list[0]?.id ?? null)
           }
         })
+      }),
+      api.onUpdateState((updateState) => {
+        set({ updateState })
       })
     ]
 

@@ -1,6 +1,6 @@
 # SFTP Auto-Sync（面向 AI 辅助开发的 Windows SFTP 自动同步与 Git 管理工具）
 
-专为 AI 编程工作流（Cursor、Claude Code、Antigravity、Windsurf 等）打造的 **Apple iOS 风格** Windows 桌面端工具。集 **本地/远程 SFTP 双栏浏览、外部修改无感自动上传、代码差异对比（Diff）与 Git 版本管理联动** 于一体。
+专为 AI 编程工作流（Cursor、Claude Code、Antigravity、Windsurf 等）打造的 **Apple iOS 风格** Windows 桌面端工具。集 **本地/远程 SFTP 双栏浏览、外部修改无感自动上传、代码差异对比（Diff）、Git 版本管理联动与 GitHub Releases 自动更新** 于一体。
 
 ## 核心功能
 
@@ -22,7 +22,20 @@
   - 支持分支查看/切换/新建、`Fetch / Pull / Push`、暂存/取消暂存/放弃修改、快捷前缀提交与提交历史展开；
   - **切分支 / Git Pull 自动暂停护盾**：操作前自动暂停 SFTP 队列，防误刷服务器；
   - 支持 **一键上传全部 Git 变更到 SFTP** 以及 **按单次 Commit 上传涉及文件到 SFTP**。
-- **Windows 系统托盘后台运行**：支持关闭窗口最小化到托盘静默同步，上传失败或重连异常时发送 Windows 系统通知。
+- **Windows 系统托盘后台运行**：支持关闭窗口最小化到托盘静默同步，上传失败或断线重连异常时发送 Windows 系统通知。
+- **GitHub Releases 自动更新**：启动时静默检查新版本，发现新版本后在顶栏提示，点击后可在 Apple iOS 更新弹窗中查看更新日志、实时下载进度条并一键重启安装。
+
+## 自动发布新版本（GitHub Actions）
+
+已内置 `.github/workflows/release.yml`，以后发布新版只需两步：
+
+1. 修改 `package.json` 中的 `"version"`（例如 `1.0.1`）并提交到 `main`；
+2. 创建并推送版本标签：
+   ```powershell
+   git tag v1.0.1
+   git push origin v1.0.1
+   ```
+3. GitHub Actions 会自动在 Windows 环境完成测试与打包，并将 **NSIS 安装版（`Setup`）**、**绿色便携版（`Portable`）** 及 **`latest.yml` 自动更新清单** 发布到 GitHub Releases。已安装客户端点击更新即可自动升级。
 
 ## 开发与打包
 
