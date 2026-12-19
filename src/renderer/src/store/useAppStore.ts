@@ -30,7 +30,8 @@ interface AppStore {
   badgesByProject: Record<string, Record<string, FileSyncBadge>>
   localRefreshTick: number
   remoteRefreshTick: number
-  activeView: 'files' | 'git'
+  activeView: 'files' | 'markdown' | 'git'
+  activeMarkdownPathByProject: Record<string, string | null>
   gitStatusByProject: Record<string, GitStatusResult>
   gitShieldBannerByProject: Record<string, string | null>
   updateState: UpdateState | null
@@ -78,7 +79,9 @@ interface AppStore {
   showToast: (type: ToastMessage['type'], text: string) => void
   bumpLocalRefresh: () => void
   bumpRemoteRefresh: () => void
-  setActiveView: (view: 'files' | 'git') => void
+  setActiveView: (view: 'files' | 'markdown' | 'git') => void
+  openMarkdownFile: (projectId: string, relPath: string | null) => void
+  updateProjectRemotePath: (projectId: string, remotePath: string) => Promise<void>
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
   setGitShieldBanner: (projectId: string, message: string | null) => void
   openUpdateModal: () => void
@@ -97,7 +100,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     minimizeToTray: true,
     notifyOnError: true,
     linkPaneNavigation: true,
-    theme: 'light'
+    theme: 'light',
+    markdownImageDirMode: 'relative-assets',
+    markdownCustomImageDir: 'assets/images'
   },
   logsByProject: {},
   queueByProject: {},
@@ -105,6 +110,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   localRefreshTick: 0,
   remoteRefreshTick: 0,
   activeView: 'files',
+  activeMarkdownPathByProject: {},
   gitStatusByProject: {},
   gitShieldBannerByProject: {},
   updateState: null,
@@ -139,6 +145,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bumpLocalRefresh: () => set((s) => ({ localRefreshTick: s.localRefreshTick + 1 })),
   bumpRemoteRefresh: () => set((s) => ({ remoteRefreshTick: s.remoteRefreshTick + 1 })),
   setActiveView: (view) => set({ activeView: view }),
+  openMarkdownFile: (projectId, relPath) =>
+    set((s) => ({
+      activeView: 'markdown',
+      activeMarkdownPathByProject: { ...s.activeMarkdownPathByProject, [projectId]: relPath }
+    })),
+  updateProjectRemotePath: async (projectId, remotePath) => {
+    const updated = await window.sftpApi.updateProjectRemotePath(projectId, remotePath)
+    const projects = await window.sftpApi.listProjects()
+    set((s) => ({
+      projects,
+      remoteRefreshTick: s.remoteRefreshTick + 1
+    }))
+    get().showToast('success', `已更新远程目标目录：${updated.remotePath}`)
+  },
   refreshGitStatus: async (projectId) => {
     try {
       const st = await window.sftpApi.gitStatus(projectId)

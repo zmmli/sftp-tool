@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import { EventEmitter } from 'events'
 import fs from 'fs'
 import fsp from 'fs/promises'
@@ -8,6 +9,8 @@ import type {
   FileTreeNode,
   FullSyncDiffItem,
   ProjectConfig,
+  RemoteBrowseEntry,
+  RemoteBrowseResult,
   SftpConnectionConfig
 } from '../../shared/types'
 import type { IgnoreEngine } from './ignoreEngine'
@@ -34,8 +37,16 @@ export interface RemoteFileReadResult {
   buffer?: Buffer
 }
 
+interface BrowseSessionEntry {
+  fingerprint: string
+  client: SftpClient
+  homePath: string
+  idleTimer?: NodeJS.Timeout
+}
+
 export class SftpManager extends EventEmitter {
   private sessions = new Map<string, SessionEntry>()
+  private browseSession: BrowseSessionEntry | null = null
 
   private buildConnectOptions(sftp: SftpConnectionConfig): Record<string, unknown> {
     const opts: Record<string, unknown> = {
@@ -245,8 +256,161 @@ export class SftpManager extends EventEmitter {
   }
 
   public async disconnectAll(): Promise<void> {
+    await this.closeBrowseSession()
     const ids = Array.from(this.sessions.keys())
     await Promise.all(ids.map((id) => this.disconnect(id)))
+  }
+
+  private computeBrowseFingerprint(sftp: SftpConnectionConfig): string {
+    const secretHash = sftp.secret
+      ? crypto.createHash('sha256').update(sftp.secret).digest('hex').slice(0, 16)
+      : ''
+    return [
+      sftp.host.trim(),
+      String(sftp.port || 22),
+      sftp.username.trim(),
+      sftp.authType,
+      sftp.privateKeyPath ?? '',
+      secretHash
+    ].join('|')
+  }
+
+  public async closeBrowseSession(): Promise<void> {
+    const existing = this.browseSession
+    this.browseSession = null
+    if (!existing) return
+    if (existing.idleTimer) {
+      clearTimeout(existing.idleTimer)
+    }
+    try {
+      await existing.client.end()
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  private async getOrCreateBrowseSession(sftp: SftpConnectionConfig): Promise<BrowseSessionEntry> {
+    const fp = this.computeBrowseFingerprint(sftp)
+    if (this.browseSession && this.browseSession.fingerprint === fp) {
+      if (this.browseSession.idleTimer) {
+        clearTimeout(this.browseSession.idleTimer)
+      }
+      this.browseSession.idleTimer = setTimeout(() => {
+        void this.closeBrowseSession()
+      }, 60000)
+      return this.browseSession
+    }
+
+    await this.closeBrowseSession()
+
+    const client = new SftpClient()
+    const opts = this.buildConnectOptions(sftp)
+    await client.connect(opts)
+
+    let homePath = '/'
+    try {
+      const cwd = await client.cwd()
+      if (cwd) {
+        homePath = normalizeRemotePath(cwd)
+      }
+    } catch {
+      homePath = '/'
+    }
+
+    const entry: BrowseSessionEntry = {
+      fingerprint: fp,
+      client,
+      homePath,
+      idleTimer: setTimeout(() => {
+        void this.closeBrowseSession()
+      }, 60000)
+    }
+
+    client.on('end', () => {
+      if (this.browseSession === entry) {
+        this.browseSession = null
+      }
+    })
+    client.on('close', () => {
+      if (this.browseSession === entry) {
+        this.browseSession = null
+      }
+    })
+
+    this.browseSession = entry
+    return entry
+  }
+
+  public async browseRemoteDirs(
+    sftp: SftpConnectionConfig,
+    targetPath?: string
+  ): Promise<RemoteBrowseResult> {
+    const run = async (): Promise<RemoteBrowseResult> => {
+      const session = await this.getOrCreateBrowseSession(sftp)
+      let desired = targetPath && targetPath.trim() ? normalizeRemotePath(targetPath) : session.homePath
+
+      // If requested path does not exist yet (e.g. default /var/www/app), walk up until an existing dir is found
+      let resolved = desired
+      for (let i = 0; i < 12; i++) {
+        const exists = await session.client.exists(resolved)
+        if (exists === 'd') break
+        if (resolved === '/') break
+        resolved = remoteDirname(resolved)
+      }
+
+      const finalExists = await session.client.exists(resolved)
+      if (finalExists !== 'd') {
+        resolved = session.homePath || '/'
+      }
+
+      const items = await session.client.list(resolved)
+      const entries: RemoteBrowseEntry[] = items
+        .filter((item) => item.name !== '.' && item.name !== '..')
+        .map((item) => ({
+          name: item.name,
+          fullPath: joinRemotePath(resolved, item.name),
+          isDirectory: item.type === 'd',
+          size: item.size,
+          mtimeMs: item.modifyTime
+        }))
+
+      entries.sort((a, b) => {
+        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      })
+
+      return {
+        currentPath: resolved,
+        homePath: session.homePath,
+        entries
+      }
+    }
+
+    try {
+      return await run()
+    } catch {
+      // Retry once with a fresh browse connection if cached session went stale
+      await this.closeBrowseSession()
+      return await run()
+    }
+  }
+
+  public async browseMkdir(sftp: SftpConnectionConfig, remoteDirPath: string): Promise<string> {
+    const norm = normalizeRemotePath(remoteDirPath)
+    const run = async (): Promise<string> => {
+      const session = await this.getOrCreateBrowseSession(sftp)
+      const exists = await session.client.exists(norm)
+      if (!exists) {
+        await session.client.mkdir(norm, true)
+      }
+      return norm
+    }
+    try {
+      return await run()
+    } catch {
+      await this.closeBrowseSession()
+      return await run()
+    }
   }
 
   private async getConnectedClient(project: ProjectConfig): Promise<SessionEntry> {

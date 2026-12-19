@@ -1,11 +1,21 @@
 import { Menu, Notification, Tray, app, nativeImage, type BrowserWindow } from 'electron'
 import type { SyncOrchestrator } from './services/syncOrchestrator'
 
-function createStatusIcon(colorHex: string): Electron.NativeImage {
-  // Generate a crisp 16x16 SVG icon embedded as data URL for Windows system tray
+function createStatusIcon(dotHex: string): Electron.NativeImage {
+  // Crisp Apple-style gradient squircle matching the app brand icon, with a live status dot
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect x="2" y="2" width="28" height="28" rx="7" fill="#0f172a" stroke="${colorHex}" stroke-width="2.5"/>
-    <path d="M10 15l6-6 6 6M16 9v14" stroke="${colorHex}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <defs>
+      <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#38bdf8"/>
+        <stop offset="52%" stop-color="#007aff"/>
+        <stop offset="100%" stop-color="#1d4ed8"/>
+      </linearGradient>
+    </defs>
+    <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#bg)"/>
+    <path d="M11 21.5A8.2 8.2 0 1 1 20.5 9.3" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" fill="none" opacity="0.95"/>
+    <path d="M22.2 13.5A8.2 8.2 0 0 1 13.8 23.8" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" fill="none" opacity="0.95"/>
+    <path d="M12.2 15.6L16 11.8L19.8 15.6M16 12.2V20.5" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <circle cx="24.2" cy="8.2" r="3.4" fill="${dotHex}" stroke="#ffffff" stroke-width="1.1"/>
   </svg>`
   const img = nativeImage.createFromDataURL(
     `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`

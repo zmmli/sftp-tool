@@ -1,10 +1,24 @@
+import fs from 'fs'
 import { join } from 'path'
-import { BrowserWindow, app, safeStorage } from 'electron'
+import { pathToFileURL } from 'url'
+import { BrowserWindow, app, net, protocol, safeStorage } from 'electron'
 import { registerIpcHandlers } from './ipc'
+import { resolveLocalPath } from './services/pathUtils'
 import { ProjectStore, type SecretCipher } from './services/projectStore'
 import { SyncOrchestrator } from './services/syncOrchestrator'
 import { UpdaterService } from './services/updaterService'
 import { TrayManager } from './tray'
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'local-asset',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true
+    }
+  }
+])
 
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false
@@ -33,14 +47,31 @@ function createElectronCipher(): SecretCipher {
   }
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = app.isPackaged
+    ? [
+        join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.ico'),
+        join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.png'),
+        join(process.resourcesPath, 'resources', 'icon.ico')
+      ]
+    : [
+        join(app.getAppPath(), 'resources', 'icon.ico'),
+        join(app.getAppPath(), 'resources', 'icon.png'),
+        join(app.getAppPath(), 'build', 'icon.ico')
+      ]
+  return candidates.find((p) => fs.existsSync(p))
+}
+
 function createWindow(): void {
   const initialTheme = orchestrator?.getSettings().theme ?? 'light'
+  const appIconPath = resolveAppIconPath()
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 880,
     minWidth: 1040,
     minHeight: 680,
     frame: false,
+    icon: appIconPath,
     backgroundColor: initialTheme === 'dark' ? '#1c1c1e' : '#f2f2f7',
     show: false,
     title: 'SFTP Auto-Sync',
@@ -96,6 +127,27 @@ if (!gotSingleInstanceLock) {
 
     const store = new ProjectStore(app.getPath('userData'), createElectronCipher())
     orchestrator = new SyncOrchestrator(store)
+
+    // Serve project-scoped local assets (e.g. images embedded in Markdown preview) safely
+    protocol.handle('local-asset', async (request) => {
+      try {
+        const parsed = new URL(request.url)
+        const segments = parsed.pathname.replace(/^\/+/, '').split('/')
+        const projectId = decodeURIComponent(segments.shift() ?? '')
+        const relPath = segments.map((seg) => decodeURIComponent(seg)).join('/')
+        if (!projectId || !relPath || !orchestrator) {
+          return new Response('Not Found', { status: 404 })
+        }
+        const project = orchestrator.listProjects().find((p) => p.id === projectId)
+        if (!project) {
+          return new Response('Not Found', { status: 404 })
+        }
+        const absPath = resolveLocalPath(project.localPath, relPath)
+        return await net.fetch(pathToFileURL(absPath).toString())
+      } catch {
+        return new Response('Not Found', { status: 404 })
+      }
+    })
     updaterService = new UpdaterService(async () => {
       isQuitting = true
       trayManager?.destroy()

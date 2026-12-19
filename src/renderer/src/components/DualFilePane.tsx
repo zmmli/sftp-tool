@@ -5,9 +5,13 @@ import {
   Download,
   EyeOff,
   FileCode2,
+  FilePenLine,
+  FilePlus2,
+  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderSearch,
   HardDrive,
   Home,
   Loader2,
@@ -21,6 +25,9 @@ import {
 import type { FileSyncBadge, FileTreeNode, ProjectConfig, ProjectRuntimeStatus } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatBytes, formatDateTime } from '../utils/format'
+import { RemoteDirPickerModal } from './RemoteDirPickerModal'
+
+const isMarkdownFile = (name: string): boolean => /\.(md|markdown)$/i.test(name)
 
 interface DualFilePaneProps {
   project: ProjectConfig
@@ -72,6 +79,8 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
     localRefreshTick,
     remoteRefreshTick,
     openDiffModal,
+    openMarkdownFile,
+    updateProjectRemotePath,
     connectProject,
     showToast,
     bumpLocalRefresh,
@@ -88,6 +97,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [localQuery, setLocalQuery] = useState('')
   const [remoteQuery, setRemoteQuery] = useState('')
+  const [remotePickerOpen, setRemotePickerOpen] = useState(false)
 
   const isConnected = status?.connectionState === 'connected'
   const badges = badgesByProject[project.id] ?? {}
@@ -196,6 +206,20 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
     }
   }
 
+  const handleCreateMarkdownInCurrentDir = async () => {
+    const input = window.prompt('请输入要新建的 Markdown 文件名（如 README.md 或 notes）：')
+    if (!input || !input.trim()) return
+    const rel = localDir ? `${localDir}/${input.trim()}` : input.trim()
+    try {
+      const createdRel = await window.sftpApi.createMarkdownFile(project.id, rel)
+      bumpLocalRefresh()
+      openMarkdownFile(project.id, createdRel)
+      showToast('success', `已创建并打开：${createdRel}`)
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleAddIgnore = async (node: FileTreeNode) => {
     const pattern = node.isDirectory ? `${node.relPath}/` : node.relPath
     await window.sftpApi.addIgnorePattern(project.id, pattern)
@@ -294,6 +318,14 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
+                onClick={() => void handleCreateMarkdownInCurrentDir()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label transition"
+                title="在当前本地目录新建 Markdown 文档并编辑"
+              >
+                <FilePlus2 className="w-3 h-3 text-ios-blue" />
+                新建 MD
+              </button>
+              <button
                 onClick={() => void handleUploadCurrentFolder()}
                 disabled={!isConnected}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue disabled:opacity-35 transition"
@@ -349,6 +381,8 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                   onDoubleClick={() => {
                     if (node.isDirectory) {
                       navigateLocal(node.relPath)
+                    } else if (isMarkdownFile(node.name)) {
+                      openMarkdownFile(project.id, node.relPath)
                     } else if (isConnected) {
                       void openDiffModal(project.id, node.relPath)
                     }
@@ -360,6 +394,8 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {node.isDirectory ? (
                       <Folder className="w-4 h-4 text-[#3b9eff] fill-[#3b9eff]/25 shrink-0" />
+                    ) : isMarkdownFile(node.name) ? (
+                      <FileText className="w-4 h-4 text-ios-blue shrink-0" />
                     ) : (
                       <FileCode2 className="w-4 h-4 text-ios-secondary shrink-0" />
                     )}
@@ -376,6 +412,19 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                     </span>
 
                     <div className="hidden group-hover:flex items-center gap-1">
+                      {!node.isDirectory && isMarkdownFile(node.name) && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMarkdownFile(project.id, node.relPath)
+                          }}
+                          className="px-2.5 py-0.5 rounded-full bg-ios-blue/14 text-ios-blue text-[11px] font-medium hover:bg-ios-blue/24 inline-flex items-center gap-1"
+                          title="在内置 Markdown 实时预览编辑器中打开"
+                        >
+                          <FilePenLine className="w-3 h-3" />
+                          编辑
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation()
@@ -440,6 +489,14 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
               </span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => setRemotePickerOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label transition"
+                title="连接 SFTP 浏览目录并更换远程目标目录"
+              >
+                <FolderSearch className="w-3 h-3 text-ios-green" />
+                指定目录
+              </button>
               <button
                 onClick={() => void handleMkdirRemote()}
                 disabled={!isConnected}
@@ -596,6 +653,18 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
           )}
         </div>
       </div>
+      <RemoteDirPickerModal
+        open={remotePickerOpen}
+        projectId={project.id}
+        sftp={project.sftp}
+        initialPath={project.remotePath}
+        onClose={() => setRemotePickerOpen(false)}
+        onSelect={(picked) => {
+          setRemotePickerOpen(false)
+          setRemoteDir('')
+          void updateProjectRemotePath(project.id, picked)
+        }}
+      />
     </div>
   )
 }

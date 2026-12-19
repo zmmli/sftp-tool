@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react'
-import { FolderPlus, Radar, ShieldCheck, UploadCloud } from 'lucide-react'
+import { FolderPlus, Radar, ShieldCheck } from 'lucide-react'
+import appIcon from './assets/app-icon.png'
 import { ActivityDrawer } from './components/ActivityDrawer'
 import { DiffPreviewModal } from './components/DiffPreviewModal'
 import { DualFilePane } from './components/DualFilePane'
 import { FullSyncModal } from './components/FullSyncModal'
 import { GitWorkspace } from './components/GitWorkspace'
+import { MarkdownWorkspace } from './components/MarkdownWorkspace'
 import { ProjectModal } from './components/ProjectModal'
 import { ProjectSidebar } from './components/ProjectSidebar'
 import { TopBar } from './components/TopBar'
@@ -56,15 +58,20 @@ export default function App(): React.ReactElement {
           {activeProject ? (
             activeView === 'git' ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
+            ) : activeView === 'markdown' ? (
+              <MarkdownWorkspace project={activeProject} status={activeStatus} />
             ) : (
               <DualFilePane project={activeProject} status={activeStatus} />
             )
           ) : (
             <div className="flex-1 flex items-center justify-center p-8 rounded-2xl bg-ios-card border border-ios-border shadow-ios-card">
               <div className="max-w-md text-center space-y-6">
-                <div className="w-16 h-16 rounded-[20px] bg-gradient-to-b from-[#3498ff] to-[#0066ee] shadow-lg shadow-[#007aff]/25 flex items-center justify-center mx-auto">
-                  <UploadCloud className="w-8 h-8 text-white" />
-                </div>
+                <img
+                  src={appIcon}
+                  alt="SFTP Auto-Sync"
+                  className="w-16 h-16 rounded-[18px] shadow-lg shadow-[#007aff]/25 mx-auto select-none"
+                  draggable={false}
+                />
                 <div className="space-y-2">
                   <h1 className="text-xl font-semibold tracking-tight text-ios-label">
                     欢迎使用 SFTP Auto-Sync

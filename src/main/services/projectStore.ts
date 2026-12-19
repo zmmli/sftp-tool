@@ -35,7 +35,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   notifyOnError: true,
   linkPaneNavigation: true,
-  theme: 'light'
+  theme: 'light',
+  markdownImageDirMode: 'relative-assets',
+  markdownCustomImageDir: 'assets/images'
 }
 
 export class ProjectStore {

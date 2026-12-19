@@ -399,4 +399,27 @@ describe('End-to-End SFTP Auto-Sync Integration', () => {
     expect(fs.readFileSync(safeLocal, 'utf8')).toContain('hello from remote server')
     orchestrator.setPaused(projectId, false)
   })
+
+  it('browses remote SFTP directories, creates new folders, and falls back smoothly for nonexistent paths', async () => {
+    const project = orchestrator.listProjects().find((p) => p.id === projectId)!
+    const browseRoot = await orchestrator.browseRemoteDirs(projectId, project.sftp, '/')
+    expect(browseRoot.currentPath).toBe('/')
+    expect(browseRoot.entries.some((e) => e.name === 'app' && e.isDirectory)).toBe(true)
+
+    const createdPath = await orchestrator.browseRemoteMkdir(
+      projectId,
+      project.sftp,
+      '/deploy/target-v2'
+    )
+    expect(createdPath).toBe('/deploy/target-v2')
+
+    const browseCreated = await orchestrator.browseRemoteDirs(
+      projectId,
+      project.sftp,
+      '/deploy/target-v2/nonexistent-sub'
+    )
+    expect(browseCreated.currentPath).toBe('/deploy/target-v2')
+
+    await orchestrator.closeBrowseSession()
+  })
 })

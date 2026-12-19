@@ -89,3 +89,169 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(142, 142, 147, 0.54);
 }
+
+/* Markdown Live Preview Typography (Apple Light & Dark) */
+.md-preview {
+  color: rgb(var(--ios-label));
+  font-size: 14px;
+  line-height: 1.75;
+  word-wrap: break-word;
+}
+
+.md-preview > *:first-child {
+  margin-top: 0;
+}
+
+.md-preview h1,
+.md-preview h2,
+.md-preview h3,
+.md-preview h4,
+.md-preview h5,
+.md-preview h6 {
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: rgb(var(--ios-label));
+  margin-top: 1.4em;
+  margin-bottom: 0.6em;
+}
+
+.md-preview h1 {
+  font-size: 1.75em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--ios-border);
+}
+
+.md-preview h2 {
+  font-size: 1.4em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--ios-border);
+}
+
+.md-preview h3 {
+  font-size: 1.18em;
+}
+
+.md-preview h4 {
+  font-size: 1.04em;
+}
+
+.md-preview p {
+  margin-top: 0;
+  margin-bottom: 0.9em;
+}
+
+.md-preview a {
+  color: rgb(var(--ios-blue));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-preview ul,
+.md-preview ol {
+  margin-top: 0;
+  margin-bottom: 0.9em;
+  padding-left: 1.6em;
+}
+
+.md-preview ul {
+  list-style-type: disc;
+}
+
+.md-preview ol {
+  list-style-type: decimal;
+}
+
+.md-preview li {
+  margin-bottom: 0.3em;
+}
+
+.md-preview li > input[type='checkbox'] {
+  margin-right: 0.45em;
+  accent-color: rgb(var(--ios-blue));
+  vertical-align: middle;
+}
+
+.md-preview blockquote {
+  margin: 0.9em 0;
+  padding: 0.55em 1em;
+  border-left: 3.5px solid rgb(var(--ios-blue));
+  background: var(--ios-fill);
+  border-radius: 0 12px 12px 0;
+  color: rgb(var(--ios-secondary));
+}
+
+.md-preview blockquote > p:last-child {
+  margin-bottom: 0;
+}
+
+.md-preview code {
+  font-family: 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.15em 0.4em;
+  border-radius: 6px;
+  background: var(--ios-fill);
+  color: rgb(var(--ios-label));
+}
+
+.md-preview pre {
+  margin: 1em 0;
+  padding: 0.95em 1.1em;
+  border-radius: 14px;
+  background: rgba(120, 120, 128, 0.11);
+  border: 1px solid var(--ios-border);
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.dark .md-preview pre {
+  background: rgba(0, 0, 0, 0.36);
+}
+
+.md-preview pre code {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: 12.5px;
+}
+
+.md-preview hr {
+  border: none;
+  border-top: 1px solid var(--ios-border);
+  margin: 1.4em 0;
+}
+
+.md-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 13px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ios-border);
+}
+
+.md-preview th,
+.md-preview td {
+  padding: 0.55em 0.85em;
+  border: 1px solid var(--ios-border);
+  text-align: left;
+}
+
+.md-preview th {
+  background: var(--ios-fill);
+  font-weight: 600;
+}
+
+.md-preview img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--ios-border);
+  margin: 0.6em 0;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.md-preview del {
+  color: rgb(var(--ios-tertiary));
+}

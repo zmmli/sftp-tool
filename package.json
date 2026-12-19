@@ -1,6 +1,6 @@
 {
   "name": "sftp-auto-sync",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AI-friendly Windows SFTP real-time auto-sync desktop app",
   "main": "./out/main/index.js",
   "author": "SFTP Auto-Sync",
@@ -20,13 +20,16 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "diff": "^7.0.0",
+    "dompurify": "^3.5.1",
     "electron-updater": "^6.8.11",
     "ignore": "^7.0.3",
+    "marked": "^18.4.2",
     "ssh2": "^1.16.0",
     "ssh2-sftp-client": "^11.0.0"
   },
   "devDependencies": {
     "@types/diff": "^7.0.0",
+    "@types/dompurify": "^3.0.5",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

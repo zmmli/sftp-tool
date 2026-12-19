@@ -228,12 +228,66 @@ export interface UpdateState {
 }
 
 export type AppTheme = 'light' | 'dark'
+export type MarkdownImageDirMode = 'relative-assets' | 'project-assets' | 'custom'
+
+export interface RemoteBrowseEntry {
+  name: string
+  fullPath: string
+  isDirectory: boolean
+  size: number
+  mtimeMs: number
+}
+
+export interface RemoteBrowseResult {
+  currentPath: string
+  homePath: string
+  entries: RemoteBrowseEntry[]
+}
+
+export interface MarkdownFileItem {
+  name: string
+  relPath: string
+  size: number
+  mtimeMs: number
+}
+
+export interface LocalTextFileContent {
+  relPath: string
+  content: string
+  size: number
+  mtimeMs: number
+}
+
+export interface SaveMarkdownImageRequest {
+  mdRelPath: string
+  dataBase64: string
+  mimeType?: string
+  originalName?: string
+  imageDirMode?: MarkdownImageDirMode
+  customImageDir?: string
+}
+
+export interface CopyMarkdownImageRequest {
+  mdRelPath: string
+  sourceFilePath: string
+  imageDirMode?: MarkdownImageDirMode
+  customImageDir?: string
+}
+
+export interface SavedMarkdownImageResult {
+  savedRelPath: string
+  markdownPath: string
+  fullPath: string
+  size: number
+}
 
 export interface AppSettings {
   minimizeToTray: boolean
   notifyOnError: boolean
   linkPaneNavigation: boolean
   theme: AppTheme
+  markdownImageDirMode: MarkdownImageDirMode
+  markdownCustomImageDir: string
 }
 
 export const DEFAULT_IGNORE_PATTERNS: string[] = [

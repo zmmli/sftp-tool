@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, FolderOpen, KeyRound, Loader2, ShieldAlert, X, XCircle } from 'lucide-react'
+import {
+  CheckCircle2,
+  FolderOpen,
+  FolderSearch,
+  KeyRound,
+  Loader2,
+  ShieldAlert,
+  X,
+  XCircle
+} from 'lucide-react'
 import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
@@ -8,6 +17,7 @@ import {
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
+import { RemoteDirPickerModal } from './RemoteDirPickerModal'
 
 export const ProjectModal: React.FC = () => {
   const { projectModalOpen, editingProject, closeProjectModal, saveProject } = useAppStore()
@@ -33,6 +43,7 @@ export const ProjectModal: React.FC = () => {
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [remotePickerOpen, setRemotePickerOpen] = useState(false)
 
   useEffect(() => {
     if (!projectModalOpen) return
@@ -91,6 +102,19 @@ export const ProjectModal: React.FC = () => {
   const handlePickKey = async () => {
     const picked = await window.sftpApi.pickKeyFile()
     if (picked) setPrivateKeyPath(picked)
+  }
+
+  const handleOpenRemotePicker = () => {
+    if (!host.trim() || !username.trim()) {
+      setErrorMsg('请先填写下方的 SFTP 服务器地址与用户名，再连接浏览远程目录')
+      return
+    }
+    if (authType === 'privateKey' && !privateKeyPath.trim()) {
+      setErrorMsg('请先选择 SSH 私钥文件，再连接浏览远程目录')
+      return
+    }
+    setErrorMsg('')
+    setRemotePickerOpen(true)
   }
 
   const handleTest = async () => {
@@ -228,12 +252,26 @@ export const ProjectModal: React.FC = () => {
 
               <div>
                 <label className="block text-ios-secondary font-medium mb-1">远程 SFTP 目标目录</label>
-                <input
-                  value={remotePath}
-                  onChange={(e) => setRemotePath(e.target.value)}
-                  placeholder="例如：/var/www/my-project"
-                  className={`${inputCls} font-mono`}
-                />
+                <div className="flex gap-2">
+                  <input
+                    value={remotePath}
+                    onChange={(e) => setRemotePath(e.target.value)}
+                    placeholder="例如：/var/www/my-project"
+                    className={`${inputCls} flex-1 font-mono`}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleOpenRemotePicker}
+                    className="px-3.5 py-2 rounded-xl bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                    title="连接 SFTP 加载服务器目录并点击指定"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    浏览远程
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-ios-tertiary">
+                  填好下方 SFTP 连接信息后，可点击「浏览远程」直接从服务器目录树点选指定
+                </p>
               </div>
             </div>
           </section>
@@ -341,16 +379,26 @@ export const ProjectModal: React.FC = () => {
                 />
               </div>
 
-              <div className="flex items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleTest}
-                  disabled={testing}
-                  className="px-4 py-1.5 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 transition"
-                >
-                  {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  测试连接
-                </button>
+              <div className="flex items-center justify-between gap-3 pt-1 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTest}
+                    disabled={testing}
+                    className="px-4 py-1.5 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 transition"
+                  >
+                    {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    测试连接
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenRemotePicker}
+                    className="px-4 py-1.5 rounded-full bg-ios-green/14 hover:bg-ios-green/22 text-[#1e8e3e] dark:text-[#30d158] font-medium inline-flex items-center gap-1.5 transition"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    连接并选择远程目录
+                  </button>
+                </div>
                 {testResult && (
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs font-medium ${
@@ -483,6 +531,27 @@ export const ProjectModal: React.FC = () => {
           </div>
         </form>
       </div>
+
+      <RemoteDirPickerModal
+        open={remotePickerOpen}
+        projectId={editingProject?.id}
+        sftp={{
+          host: host.trim(),
+          port: Number(port) || 22,
+          username: username.trim(),
+          authType,
+          secret: secret || undefined,
+          hasSecret: editingProject?.sftp.hasSecret,
+          privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
+        }}
+        initialPath={remotePath.trim() || '/'}
+        onClose={() => setRemotePickerOpen(false)}
+        onSelect={(picked) => {
+          setRemotePath(picked)
+          setRemotePickerOpen(false)
+          setTestResult({ ok: true, message: `已指定远程目标目录：${picked}` })
+        }}
+      />
     </div>
   )
 }

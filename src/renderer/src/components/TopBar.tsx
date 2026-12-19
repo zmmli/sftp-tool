@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
+  FileText,
   FolderOpen,
   GitBranch,
   Link2,
@@ -23,6 +24,7 @@ import {
   X
 } from 'lucide-react'
 import type { ProjectConfig, ProjectRuntimeStatus } from '@shared/types'
+import appIcon from '../assets/app-icon.png'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
 
@@ -160,9 +162,12 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
 
           {/* iOS Squircle Brand Icon */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-[9px] bg-gradient-to-b from-[#3498ff] to-[#0066ee] flex items-center justify-center shadow-sm">
-              <UploadCloud className="w-4 h-4 text-white" />
-            </div>
+            <img
+              src={appIcon}
+              alt="SFTP Auto-Sync"
+              className="w-7 h-7 rounded-[7px] shadow-sm select-none"
+              draggable={false}
+            />
             <span className="font-semibold text-[13px] tracking-tight text-ios-label">
               SFTP Auto-Sync
             </span>
@@ -186,7 +191,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   {connBadge.text}
                 </span>
 
-                {/* iOS Workspace View Segmented Switcher: Files | Git */}
+                {/* iOS Workspace View Segmented Switcher: Files | Markdown | Git */}
                 <div className="inline-flex items-center p-0.5 rounded-full bg-ios-fill app-no-drag shrink-0 ml-1">
                   <button
                     onClick={() => setActiveView('files')}
@@ -198,6 +203,18 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   >
                     <FolderOpen className="w-3 h-3" />
                     双栏文件
+                  </button>
+                  <button
+                    onClick={() => setActiveView('markdown')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
+                      activeView === 'markdown'
+                        ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                        : 'text-ios-secondary hover:text-ios-label'
+                    }`}
+                    title="内置 Markdown 实时预览编辑器"
+                  >
+                    <FileText className="w-3 h-3 text-ios-blue" />
+                    Markdown
                   </button>
                   <button
                     onClick={() => setActiveView('git')}

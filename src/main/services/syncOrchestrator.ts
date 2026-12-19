@@ -3,6 +3,7 @@ import { EventEmitter } from 'events'
 import fs from 'fs'
 import type {
   AppSettings,
+  CopyMarkdownImageRequest,
   FileDiffResult,
   FileSyncBadge,
   FileTreeNode,
@@ -13,17 +14,31 @@ import type {
   GitDiffResult,
   GitSafeOpResult,
   GitStatusResult,
+  LocalTextFileContent,
+  MarkdownFileItem,
   ProjectConfig,
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
+  RemoteBrowseResult,
+  SavedMarkdownImageResult,
+  SaveMarkdownImageRequest,
   SftpConnectionConfig,
   SyncLogEntry
 } from '../../shared/types'
 import { compareLocalAndRemoteFile } from './diffService'
 import { GitService } from './gitService'
 import { IgnoreEngine } from './ignoreEngine'
-import { collectLocalFilesRecursive, listLocalDir } from './localFiles'
+import {
+  collectLocalFilesRecursive,
+  copyMarkdownImage,
+  createMarkdownFile,
+  listLocalDir,
+  listMarkdownFiles,
+  readLocalTextFile,
+  saveMarkdownImage,
+  writeLocalTextFile
+} from './localFiles'
 import { resolveLocalPath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
 import { SftpManager } from './sftpManager'
@@ -200,11 +215,10 @@ export class SyncOrchestrator extends EventEmitter {
     return settings
   }
 
-  public async testConnection(
+  private resolveEffectiveSftpConfig(
     projectId: string | undefined,
-    sftp: SftpConnectionConfig,
-    remotePath: string
-  ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
+    sftp: SftpConnectionConfig
+  ): SftpConnectionConfig {
     const effectiveSftp: SftpConnectionConfig = { ...sftp }
     // Reuse stored encrypted secret if editing an existing project without retyping password
     if (!effectiveSftp.secret && projectId) {
@@ -213,7 +227,57 @@ export class SyncOrchestrator extends EventEmitter {
         effectiveSftp.secret = existing.sftp.secret
       }
     }
+    return effectiveSftp
+  }
+
+  public async testConnection(
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    remotePath: string
+  ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
+    const effectiveSftp = this.resolveEffectiveSftpConfig(projectId, sftp)
     return this.sftp.testConnection(effectiveSftp, remotePath)
+  }
+
+  public async browseRemoteDirs(
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    targetPath?: string
+  ): Promise<RemoteBrowseResult> {
+    const effectiveSftp = this.resolveEffectiveSftpConfig(projectId, sftp)
+    return this.sftp.browseRemoteDirs(effectiveSftp, targetPath)
+  }
+
+  public async browseRemoteMkdir(
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    remoteDirPath: string
+  ): Promise<string> {
+    const effectiveSftp = this.resolveEffectiveSftpConfig(projectId, sftp)
+    return this.sftp.browseMkdir(effectiveSftp, remoteDirPath)
+  }
+
+  public async closeBrowseSession(): Promise<void> {
+    await this.sftp.closeBrowseSession()
+  }
+
+  public updateProjectRemotePath(projectId: string, remotePath: string): ProjectConfig {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.saveProject({
+      id: project.id,
+      name: project.name,
+      localPath: project.localPath,
+      remotePath,
+      sftp: {
+        host: project.sftp.host,
+        port: project.sftp.port,
+        username: project.sftp.username,
+        authType: project.sftp.authType,
+        privateKeyPath: project.sftp.privateKeyPath,
+        hasSecret: project.sftp.hasSecret
+      },
+      sync: { ...project.sync }
+    })
   }
 
   public getRuntimeStatus(projectId: string): ProjectRuntimeStatus {
@@ -331,6 +395,88 @@ export class SyncOrchestrator extends EventEmitter {
     const project = this.requireProjectWithSecret(projectId)
     this.ensureRuntime(project)
     return this.sftp.listRemoteDir(project, relDir)
+  }
+
+  // ==================== Markdown Editor & Local Text/Image Operations ====================
+
+  public async listMarkdownFiles(projectId: string): Promise<MarkdownFileItem[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    return listMarkdownFiles(project.localPath, rt.ignoreEngine)
+  }
+
+  public async readLocalTextFile(
+    projectId: string,
+    relPath: string
+  ): Promise<LocalTextFileContent> {
+    const project = this.requireProjectWithSecret(projectId)
+    return readLocalTextFile(project.localPath, relPath)
+  }
+
+  public async writeLocalTextFile(
+    projectId: string,
+    relPath: string,
+    content: string
+  ): Promise<{ size: number; mtimeMs: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    const res = await writeLocalTextFile(project.localPath, relPath, content)
+    this.emit('local-changed', { projectId })
+    return res
+  }
+
+  public async createMarkdownFile(
+    projectId: string,
+    relPath: string,
+    initialContent?: string
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const createdRel = await createMarkdownFile(project.localPath, relPath, initialContent)
+    this.emit('local-changed', { projectId })
+    return createdRel
+  }
+
+  public async saveMarkdownImage(
+    projectId: string,
+    req: SaveMarkdownImageRequest
+  ): Promise<SavedMarkdownImageResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const settings = this.store.getSettings()
+    const res = await saveMarkdownImage(project.localPath, {
+      ...req,
+      imageDirMode: req.imageDirMode ?? settings.markdownImageDirMode,
+      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir
+    })
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      relPath: res.savedRelPath,
+      size: res.size,
+      message: `Markdown 图片已自动保存到项目目录`
+    })
+    this.emit('local-changed', { projectId })
+    return res
+  }
+
+  public async copyMarkdownImage(
+    projectId: string,
+    req: CopyMarkdownImageRequest
+  ): Promise<SavedMarkdownImageResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const settings = this.store.getSettings()
+    const res = await copyMarkdownImage(project.localPath, {
+      ...req,
+      imageDirMode: req.imageDirMode ?? settings.markdownImageDirMode,
+      customImageDir: req.customImageDir ?? settings.markdownCustomImageDir
+    })
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      relPath: res.savedRelPath,
+      size: res.size,
+      message: `Markdown 图片已复制到项目目录`
+    })
+    this.emit('local-changed', { projectId })
+    return res
   }
 
   public async uploadPaths(

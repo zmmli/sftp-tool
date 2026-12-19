@@ -1,5 +1,11 @@
 import { dialog, ipcMain, shell, type BrowserWindow } from 'electron'
-import type { AppSettings, ProjectInput, SftpConnectionConfig } from '../shared/types'
+import type {
+  AppSettings,
+  CopyMarkdownImageRequest,
+  ProjectInput,
+  SaveMarkdownImageRequest,
+  SftpConnectionConfig
+} from '../shared/types'
 import { resolveLocalPath } from './services/pathUtils'
 import type { SyncOrchestrator } from './services/syncOrchestrator'
 import type { UpdaterService } from './services/updaterService'
@@ -42,6 +48,20 @@ export function registerIpcHandlers(
     'sftp:test',
     (_e, projectId: string | undefined, sftp: SftpConnectionConfig, remotePath: string) =>
       orchestrator.testConnection(projectId, sftp, remotePath)
+  )
+  ipcMain.handle(
+    'sftp:browse',
+    (_e, projectId: string | undefined, sftp: SftpConnectionConfig, targetPath?: string) =>
+      orchestrator.browseRemoteDirs(projectId, sftp, targetPath)
+  )
+  ipcMain.handle(
+    'sftp:browse-mkdir',
+    (_e, projectId: string | undefined, sftp: SftpConnectionConfig, remoteDirPath: string) =>
+      orchestrator.browseRemoteMkdir(projectId, sftp, remoteDirPath)
+  )
+  ipcMain.handle('sftp:browse-close', () => orchestrator.closeBrowseSession())
+  ipcMain.handle('projects:update-remote-path', (_e, projectId: string, remotePath: string) =>
+    orchestrator.updateProjectRemotePath(projectId, remotePath)
   )
   ipcMain.handle('sftp:connect', (_e, projectId: string) => orchestrator.connectProject(projectId))
   ipcMain.handle('sftp:disconnect', (_e, projectId: string) =>
@@ -96,6 +116,26 @@ export function registerIpcHandlers(
     const target = relPath ? resolveLocalPath(project.localPath, relPath) : project.localPath
     shell.showItemInFolder(target)
   })
+
+  // Markdown editor & local file read/write/image paste
+  ipcMain.handle('md:list', (_e, projectId: string) => orchestrator.listMarkdownFiles(projectId))
+  ipcMain.handle('md:read', (_e, projectId: string, relPath: string) =>
+    orchestrator.readLocalTextFile(projectId, relPath)
+  )
+  ipcMain.handle('md:write', (_e, projectId: string, relPath: string, content: string) =>
+    orchestrator.writeLocalTextFile(projectId, relPath, content)
+  )
+  ipcMain.handle(
+    'md:create',
+    (_e, projectId: string, relPath: string, initialContent?: string) =>
+      orchestrator.createMarkdownFile(projectId, relPath, initialContent)
+  )
+  ipcMain.handle('md:save-image', (_e, projectId: string, req: SaveMarkdownImageRequest) =>
+    orchestrator.saveMarkdownImage(projectId, req)
+  )
+  ipcMain.handle('md:copy-image', (_e, projectId: string, req: CopyMarkdownImageRequest) =>
+    orchestrator.copyMarkdownImage(projectId, req)
+  )
 
   // Queue & Logs
   ipcMain.handle('logs:get', (_e, projectId: string) => orchestrator.getLogs(projectId))
@@ -203,5 +243,21 @@ export function registerIpcHandlers(
     }
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return res.canceled ? null : res.filePaths[0]
+  })
+
+  ipcMain.handle('dialog:pick-image-files', async () => {
+    const win = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections'],
+      title: '选择要插入的图片文件（将自动复制到项目目录）',
+      filters: [
+        {
+          name: '图片文件',
+          extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp']
+        }
+      ]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? [] : res.filePaths
   })
 }

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
+  CopyMarkdownImageRequest,
   FileDiffResult,
   FileSyncBadge,
   FileTreeNode,
@@ -11,10 +12,15 @@ import type {
   GitDiffResult,
   GitSafeOpResult,
   GitStatusResult,
+  LocalTextFileContent,
+  MarkdownFileItem,
   ProjectConfig,
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
+  RemoteBrowseResult,
+  SavedMarkdownImageResult,
+  SaveMarkdownImageRequest,
   SftpConnectionConfig,
   SyncLogEntry,
   UpdateState
@@ -50,6 +56,19 @@ export const api = {
     remotePath: string
   ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> =>
     ipcRenderer.invoke('sftp:test', projectId, sftp, remotePath),
+  browseRemoteDirs: (
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    targetPath?: string
+  ): Promise<RemoteBrowseResult> => ipcRenderer.invoke('sftp:browse', projectId, sftp, targetPath),
+  browseRemoteMkdir: (
+    projectId: string | undefined,
+    sftp: SftpConnectionConfig,
+    remoteDirPath: string
+  ): Promise<string> => ipcRenderer.invoke('sftp:browse-mkdir', projectId, sftp, remoteDirPath),
+  closeBrowseSession: (): Promise<void> => ipcRenderer.invoke('sftp:browse-close'),
+  updateProjectRemotePath: (projectId: string, remotePath: string): Promise<ProjectConfig> =>
+    ipcRenderer.invoke('projects:update-remote-path', projectId, remotePath),
   connectProject: (projectId: string): Promise<ProjectRuntimeStatus> =>
     ipcRenderer.invoke('sftp:connect', projectId),
   disconnectProject: (projectId: string): Promise<ProjectRuntimeStatus> =>
@@ -90,6 +109,31 @@ export const api = {
     ipcRenderer.invoke('files:add-ignore', projectId, pattern),
   openInExplorer: (projectId: string, relPath: string): Promise<void> =>
     ipcRenderer.invoke('files:open-in-explorer', projectId, relPath),
+
+  // Markdown Editor & Image Auto-Copy
+  listMarkdownFiles: (projectId: string): Promise<MarkdownFileItem[]> =>
+    ipcRenderer.invoke('md:list', projectId),
+  readLocalTextFile: (projectId: string, relPath: string): Promise<LocalTextFileContent> =>
+    ipcRenderer.invoke('md:read', projectId, relPath),
+  writeLocalTextFile: (
+    projectId: string,
+    relPath: string,
+    content: string
+  ): Promise<{ size: number; mtimeMs: number }> =>
+    ipcRenderer.invoke('md:write', projectId, relPath, content),
+  createMarkdownFile: (
+    projectId: string,
+    relPath: string,
+    initialContent?: string
+  ): Promise<string> => ipcRenderer.invoke('md:create', projectId, relPath, initialContent),
+  saveMarkdownImage: (
+    projectId: string,
+    req: SaveMarkdownImageRequest
+  ): Promise<SavedMarkdownImageResult> => ipcRenderer.invoke('md:save-image', projectId, req),
+  copyMarkdownImage: (
+    projectId: string,
+    req: CopyMarkdownImageRequest
+  ): Promise<SavedMarkdownImageResult> => ipcRenderer.invoke('md:copy-image', projectId, req),
 
   // Logs & Queue
   getLogs: (projectId: string): Promise<SyncLogEntry[]> =>
@@ -163,6 +207,7 @@ export const api = {
   // Dialogs
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pick-folder'),
   pickKeyFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pick-key-file'),
+  pickImageFiles: (): Promise<string[]> => ipcRenderer.invoke('dialog:pick-image-files'),
 
   // Real-time event subscriptions
   onStatusChange: (cb: (status: ProjectRuntimeStatus) => void): Unsubscribe =>
