@@ -1,7 +1,10 @@
-import { dialog, ipcMain, shell, type BrowserWindow } from 'electron'
+import fs from 'fs'
+import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import type {
   AppSettings,
   CopyMarkdownImageRequest,
+  ImportApplyRequest,
+  ProjectExportRequest,
   ProjectInput,
   SaveMarkdownImageRequest,
   SftpConnectionConfig
@@ -29,6 +32,9 @@ export function registerIpcHandlers(
   orchestrator.on('local-changed', (payload) => sendToRenderer('event:local-changed', payload))
   orchestrator.on('remote-changed', (payload) => sendToRenderer('event:remote-changed', payload))
   orchestrator.on('projects-changed', (list) => sendToRenderer('event:projects-changed', list))
+  orchestrator.on('settings-changed', (settings) =>
+    sendToRenderer('event:settings-changed', settings)
+  )
   orchestrator.on('task-error', (payload) => sendToRenderer('event:task-error', payload))
   orchestrator.on('ssh-data', (payload) => sendToRenderer('event:ssh-data', payload))
   orchestrator.on('ssh-state', (payload) => sendToRenderer('event:ssh-state', payload))
@@ -44,6 +50,61 @@ export function registerIpcHandlers(
   ipcMain.handle('settings:get', () => orchestrator.getSettings())
   ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) =>
     orchestrator.saveSettings(patch)
+  )
+  ipcMain.handle('projects:export', async (_e, req: ProjectExportRequest) => {
+    const { json, exportedProjectCount, includedSettings } = orchestrator.exportProjectsBundle(
+      req,
+      app.getVersion()
+    )
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
+    const prefix = req.mode === 'encrypted' ? 'sftp-autosync-backup' : 'sftp-autosync-config'
+    const win = getWindow()
+    const opts: Electron.SaveDialogOptions = {
+      title: req.mode === 'encrypted' ? '保存加密项目备份文件' : '保存脱敏项目配置文件',
+      defaultPath: `${prefix}-${stamp}.sftpsync.json`,
+      filters: [
+        { name: 'SFTP Auto-Sync 配置文件', extensions: ['sftpsync.json', 'json'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    }
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (res.canceled || !res.filePath) {
+      return {
+        canceled: true,
+        exportedProjectCount: 0,
+        includedSettings: false,
+        mode: req.mode
+      }
+    }
+    fs.writeFileSync(res.filePath, json, 'utf8')
+    return {
+      canceled: false,
+      filePath: res.filePath,
+      exportedProjectCount,
+      includedSettings,
+      mode: req.mode
+    }
+  })
+  ipcMain.handle('projects:import-pick', async () => {
+    const win = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      title: '选择要导入的 SFTP Auto-Sync 配置文件',
+      properties: ['openFile'],
+      filters: [
+        { name: 'SFTP Auto-Sync 配置文件', extensions: ['json'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? null : (res.filePaths[0] ?? null)
+  })
+  ipcMain.handle('projects:import-preview', (_e, filePath: string, passphrase?: string) =>
+    orchestrator.previewImportBundleFile(filePath, passphrase)
+  )
+  ipcMain.handle('projects:import-apply', (_e, req: ImportApplyRequest) =>
+    orchestrator.applyImportBundleFile(req)
   )
 
   // SFTP connection & watching

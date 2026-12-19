@@ -1,4 +1,4 @@
-name: Release Windows Build
+name: Release Windows & macOS Builds
 
 on:
   push:
@@ -10,7 +10,27 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "SFTP Auto-Sync $TAG" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$TAG" --draft --title "SFTP Auto-Sync $TAG" --notes-file RELEASE_NOTES.md
+          fi
+
+  build-windows:
+    needs: prepare-release
+    if: always() && !cancelled() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: windows-latest
 
     steps:
@@ -32,16 +52,65 @@ jobs:
       - name: Run automated tests
         run: npm test
 
-      - name: Build & Publish to GitHub Releases
+      - name: Build & Package Windows (NSIS + Portable)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
         run: |
           npm run build
-          npx electron-builder --win --publish always
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            npx electron-builder --win --publish always
+          } else {
+            npx electron-builder --win --publish never
+          }
 
-      - name: Apply Release Notes & Tool Introduction
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-macos:
+    needs: prepare-release
+    if: always() && !cancelled() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Build & Package macOS (Apple Silicon arm64 + Intel x64)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          npm run build
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            npx electron-builder --mac --publish always
+          else
+            npx electron-builder --mac --publish never
+          fi
+
+  finalize-release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish GitHub Release with Release Notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit "${{ github.ref_name }}" --title "SFTP Auto-Sync ${{ github.ref_name }}" --notes-file RELEASE_NOTES.md
+          TAG="${GITHUB_REF_NAME}"
+          gh release edit "$TAG" --draft=false --title "SFTP Auto-Sync $TAG" --notes-file RELEASE_NOTES.md

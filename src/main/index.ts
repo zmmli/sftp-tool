@@ -1,7 +1,7 @@
 import fs from 'fs'
 import { join, resolve } from 'path'
 import { pathToFileURL } from 'url'
-import { BrowserWindow, app, net, protocol, safeStorage, shell } from 'electron'
+import { BrowserWindow, Menu, app, net, protocol, safeStorage, shell } from 'electron'
 import { registerIpcHandlers } from './ipc'
 import { HostKeyStore } from './services/hostKeyStore'
 import { assertRealPathInsideRoot, resolveLocalPath } from './services/pathUtils'
@@ -51,18 +51,66 @@ function createElectronCipher(): SecretCipher {
 }
 
 function resolveAppIconPath(): string | undefined {
+  const isMac = process.platform === 'darwin'
   const candidates = app.isPackaged
-    ? [
-        join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.ico'),
-        join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.png'),
-        join(process.resourcesPath, 'resources', 'icon.ico')
-      ]
-    : [
-        join(app.getAppPath(), 'resources', 'icon.ico'),
-        join(app.getAppPath(), 'resources', 'icon.png'),
-        join(app.getAppPath(), 'build', 'icon.ico')
-      ]
+    ? isMac
+      ? [
+          join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.png'),
+          join(process.resourcesPath, 'resources', 'icon.png')
+        ]
+      : [
+          join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.ico'),
+          join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'icon.png'),
+          join(process.resourcesPath, 'resources', 'icon.ico')
+        ]
+    : isMac
+      ? [
+          join(app.getAppPath(), 'resources', 'icon.png'),
+          join(app.getAppPath(), 'build', 'icon.png')
+        ]
+      : [
+          join(app.getAppPath(), 'resources', 'icon.ico'),
+          join(app.getAppPath(), 'resources', 'icon.png'),
+          join(app.getAppPath(), 'build', 'icon.ico')
+        ]
   return candidates.find((p) => fs.existsSync(p))
+}
+
+function setupMacApplicationMenu(): void {
+  if (process.platform !== 'darwin') return
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' }
+      ]
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' }
+      ]
+    },
+    {
+      label: '窗口',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
 function applyAutoLaunchSetting(enabled: boolean): void {
@@ -183,7 +231,10 @@ if (!gotSingleInstanceLock) {
   })
 
   app.whenReady().then(() => {
-    app.setAppUserModelId('com.sftptool.autosync')
+    if (process.platform === 'win32') {
+      app.setAppUserModelId('com.sftptool.autosync')
+    }
+    setupMacApplicationMenu()
 
     const userDataDir = app.getPath('userData')
     const store = new ProjectStore(userDataDir, createElectronCipher())
@@ -242,6 +293,16 @@ if (!gotSingleInstanceLock) {
     const launchedByAutostart = process.argv.includes('--autostart')
     const startHidden = launchedByAutostart && initialSettings.minimizeToTray
     createWindow(startHidden)
+
+    app.on('activate', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      } else {
+        createWindow(false)
+      }
+    })
 
     // Auto-connect any projects configured with "autoConnectOnStartup"
     setTimeout(() => {

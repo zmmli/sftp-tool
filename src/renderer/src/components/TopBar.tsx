@@ -349,7 +349,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                       <div>
                         <div className="text-xs font-medium text-ios-label">开机自动启动</div>
                         <div className="text-[11px] text-ios-tertiary">
-                          登录 Windows 时自动启动（可配合托盘与项目自动连接）
+                          登录系统时自动启动（可配合托盘与项目自动连接）
                         </div>
                       </div>
                       <IosSwitch

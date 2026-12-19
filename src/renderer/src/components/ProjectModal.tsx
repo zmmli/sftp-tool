@@ -302,7 +302,7 @@ export const ProjectModal: React.FC = () => {
           {/* Group 2: SFTP connection */}
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
-              SFTP 连接（Windows DPAPI 本地加密保存）
+              SFTP 连接（系统钥匙串 / DPAPI 本地加密保存）
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3.5 shadow-ios-card">
               <div className="grid grid-cols-12 gap-3">

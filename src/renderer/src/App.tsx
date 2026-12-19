@@ -1,5 +1,13 @@
 import React, { useEffect } from 'react'
-import { AlertCircle, CheckCircle2, FolderPlus, Info, Radar, ShieldCheck } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowDownToLine,
+  CheckCircle2,
+  FolderPlus,
+  Info,
+  Radar,
+  ShieldCheck
+} from 'lucide-react'
 import appIcon from './assets/app-icon.png'
 import { ActivityDrawer } from './components/ActivityDrawer'
 import { DiffPreviewModal } from './components/DiffPreviewModal'
@@ -9,6 +17,7 @@ import { FullSyncModal } from './components/FullSyncModal'
 import { GitWorkspace } from './components/GitWorkspace'
 import { ProjectModal } from './components/ProjectModal'
 import { ProjectSidebar } from './components/ProjectSidebar'
+import { ProjectTransferModal } from './components/ProjectTransferModal'
 import { SshTerminalWorkspace } from './components/SshTerminalWorkspace'
 import { TopBar } from './components/TopBar'
 import { UpdateModal } from './components/UpdateModal'
@@ -23,7 +32,8 @@ export default function App(): React.ReactElement {
     activeView,
     toast,
     init,
-    openNewProjectModal
+    openNewProjectModal,
+    openImportModal
   } = useAppStore()
 
   useEffect(() => {
@@ -105,13 +115,22 @@ export default function App(): React.ReactElement {
                   </div>
                 </div>
 
-                <button
-                  onClick={openNewProjectModal}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-sm font-medium shadow-md shadow-[#007aff]/25 transition active:scale-[0.98]"
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  新建 SFTP 同步项目
-                </button>
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                  <button
+                    onClick={openNewProjectModal}
+                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-sm font-medium shadow-md shadow-[#007aff]/25 transition active:scale-[0.98]"
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                    新建 SFTP 同步项目
+                  </button>
+                  <button
+                    onClick={openImportModal}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-ios-label text-sm font-medium transition active:scale-[0.98]"
+                  >
+                    <ArrowDownToLine className="w-4 h-4 text-ios-green" />
+                    导入项目配置
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -121,6 +140,7 @@ export default function App(): React.ReactElement {
       </div>
 
       <ProjectModal />
+      <ProjectTransferModal />
       <DiffPreviewModal />
       <FullSyncModal />
       <UpdateModal />

@@ -12,9 +12,14 @@ import type {
   GitDiffResult,
   GitSafeOpResult,
   GitStatusResult,
+  ImportApplyRequest,
+  ImportApplyResult,
+  ImportPreviewResult,
   LocalTextFileContent,
   MarkdownFileItem,
   ProjectConfig,
+  ProjectExportRequest,
+  ProjectExportResult,
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
@@ -50,6 +55,13 @@ export const api = {
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
     ipcRenderer.invoke('settings:save', patch),
+  exportProjects: (req: ProjectExportRequest): Promise<ProjectExportResult> =>
+    ipcRenderer.invoke('projects:export', req),
+  pickImportFile: (): Promise<string | null> => ipcRenderer.invoke('projects:import-pick'),
+  previewImportFile: (filePath: string, passphrase?: string): Promise<ImportPreviewResult> =>
+    ipcRenderer.invoke('projects:import-preview', filePath, passphrase),
+  applyImport: (req: ImportApplyRequest): Promise<ImportApplyResult> =>
+    ipcRenderer.invoke('projects:import-apply', req),
 
   // SFTP & Watch
   testConnection: (
@@ -271,6 +283,8 @@ export const api = {
     subscribe('event:remote-changed', cb),
   onProjectsChanged: (cb: (projects: ProjectConfig[]) => void): Unsubscribe =>
     subscribe('event:projects-changed', cb),
+  onSettingsChanged: (cb: (settings: AppSettings) => void): Unsubscribe =>
+    subscribe('event:settings-changed', cb),
   onTaskError: (
     cb: (payload: {
       projectId: string

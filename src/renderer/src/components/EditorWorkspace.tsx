@@ -97,6 +97,25 @@ interface TocHeading {
   text: string
 }
 
+const EDITOR_TREE_WIDTH_KEY = 'sftp-editor-tree-width'
+const EDITOR_TREE_DEFAULT_WIDTH = 256
+const EDITOR_TREE_MIN_WIDTH = 180
+const EDITOR_TREE_MAX_WIDTH = 560
+
+function loadSavedTreeWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(EDITOR_TREE_WIDTH_KEY)
+    if (!raw) return EDITOR_TREE_DEFAULT_WIDTH
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) {
+      return Math.min(EDITOR_TREE_MAX_WIDTH, Math.max(EDITOR_TREE_MIN_WIDTH, Math.round(parsed)))
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return EDITOR_TREE_DEFAULT_WIDTH
+}
+
 function resolvePosixPath(baseDir: string, relativePath: string): string {
   const cleanRel = relativePath.replace(/\\/g, '/')
   const rawParts = cleanRel.startsWith('/')
@@ -240,6 +259,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
   const [searchQuery, setSearchQuery] = useState('')
   const [showIgnored, setShowIgnored] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSavedTreeWidth())
+  const [resizingSidebar, setResizingSidebar] = useState(false)
 
   const [createMode, setCreateMode] = useState<'file' | 'folder' | null>(null)
   const [newPathInput, setNewPathInput] = useState('')
@@ -271,12 +292,84 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
     settings.markdownImageNamePattern || '{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}'
   )
 
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
   const editorRef = useRef<SublimeEditorHandle | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
   const scrollLockRef = useRef<'editor' | 'preview' | null>(null)
   const recentlySavedImagesRef = useRef<string[]>([])
   const expandedDirsRef = useRef(expandedDirs)
   expandedDirsRef.current = expandedDirs
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.()
+    }
+  }, [])
+
+  const handleSidebarResizeStart = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      resizeCleanupRef.current?.()
+
+      const startX = e.clientX
+      const startWidth = sidebarWidth
+      let latestWidth = startWidth
+
+      const containerWidth = workspaceRef.current?.clientWidth ?? 0
+      const dynamicMax =
+        containerWidth > 0
+          ? Math.min(EDITOR_TREE_MAX_WIDTH, Math.max(EDITOR_TREE_MIN_WIDTH, containerWidth - 360))
+          : EDITOR_TREE_MAX_WIDTH
+
+      setResizingSidebar(true)
+      const prevCursor = document.body.style.cursor
+      const prevUserSelect = document.body.style.userSelect
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+
+      const onMouseMove = (ev: MouseEvent) => {
+        const next = Math.round(
+          Math.min(dynamicMax, Math.max(EDITOR_TREE_MIN_WIDTH, startWidth + (ev.clientX - startX)))
+        )
+        latestWidth = next
+        setSidebarWidth(next)
+      }
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMouseMove)
+        window.removeEventListener('mouseup', onMouseUp)
+        document.body.style.cursor = prevCursor
+        document.body.style.userSelect = prevUserSelect
+        setResizingSidebar(false)
+        resizeCleanupRef.current = null
+      }
+
+      const onMouseUp = () => {
+        cleanup()
+        try {
+          window.localStorage.setItem(EDITOR_TREE_WIDTH_KEY, String(latestWidth))
+        } catch {
+          // ignore storage errors
+        }
+      }
+
+      resizeCleanupRef.current = cleanup
+      window.addEventListener('mousemove', onMouseMove)
+      window.addEventListener('mouseup', onMouseUp)
+    },
+    [sidebarWidth]
+  )
+
+  const handleSidebarResizeReset = useCallback(() => {
+    setSidebarWidth(EDITOR_TREE_DEFAULT_WIDTH)
+    try {
+      window.localStorage.setItem(EDITOR_TREE_WIDTH_KEY, String(EDITOR_TREE_DEFAULT_WIDTH))
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
 
   const activeTab = useMemo(
     () => (activeRelPath ? tabs.find((t) => t.relPath === activeRelPath) ?? null : null),
@@ -1202,10 +1295,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
     'p-1.5 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label transition active:scale-95 disabled:opacity-35'
 
   return (
-    <div className="flex-1 min-h-0 flex gap-3">
+    <div ref={workspaceRef} className="flex-1 min-h-0 flex">
       {/* LEFT SIDEBAR: Full Project File Tree */}
       {sidebarOpen && (
-        <aside className="w-64 shrink-0 rounded-2xl bg-ios-card border border-ios-border shadow-ios-card flex flex-col overflow-hidden">
+        <>
+          <aside
+            style={{ width: `${sidebarWidth}px` }}
+            className="shrink-0 max-w-[60%] rounded-2xl bg-ios-card border border-ios-border shadow-ios-card flex flex-col overflow-hidden"
+          >
           <div className="px-3 py-2.5 border-b border-ios-border space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-1">
               <div className="flex items-center gap-2 min-w-0">
@@ -1324,6 +1421,25 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
             )}
           </div>
         </aside>
+        {/* Draggable Column Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整项目文件栏宽度"
+          onMouseDown={handleSidebarResizeStart}
+          onDoubleClick={handleSidebarResizeReset}
+          title="左右拖拽调整文件栏宽度（双击恢复默认宽度）"
+          className="w-3 shrink-0 cursor-col-resize group flex items-center justify-center select-none"
+        >
+          <div
+            className={`w-[3px] rounded-full transition-all ${
+              resizingSidebar
+                ? 'h-14 bg-ios-blue'
+                : 'h-9 bg-ios-border/70 group-hover:h-12 group-hover:bg-ios-blue/75'
+            }`}
+          />
+        </div>
+      </>
       )}
 
       {/* RIGHT MAIN SUBLIME EDITOR + MARKDOWN PREVIEW CARD */}

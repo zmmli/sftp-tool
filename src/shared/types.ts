@@ -332,3 +332,80 @@ export const DEFAULT_SYNC_CONFIG: ProjectSyncConfig = {
   ignorePatterns: [...DEFAULT_IGNORE_PATTERNS],
   burstThreshold: 50
 }
+
+export type ProjectExportMode = 'sanitized' | 'encrypted'
+export type ImportConflictStrategy = 'skip' | 'duplicate' | 'overwrite'
+
+export interface ProjectExportRequest {
+  projectIds: string[]
+  mode: ProjectExportMode
+  passphrase?: string
+  includeSettings: boolean
+  includeLocalPaths: boolean
+}
+
+export interface ProjectExportResult {
+  canceled: boolean
+  filePath?: string
+  exportedProjectCount: number
+  includedSettings: boolean
+  mode: ProjectExportMode
+}
+
+export interface ImportPreviewProjectItem {
+  index: number
+  name: string
+  localPath: string
+  remotePath: string
+  host: string
+  port: number
+  username: string
+  authType: SftpAuthType
+  privateKeyPath?: string
+  hasSecretInBundle: boolean
+  localPathExists: boolean
+  privateKeyExists: boolean
+  conflictWith?: {
+    projectId: string
+    projectName: string
+    reason: 'name' | 'target' | 'both'
+  }
+  sync: ProjectSyncConfig
+}
+
+export interface ImportPreviewResult {
+  canceled?: boolean
+  filePath: string
+  requiresPassphrase: boolean
+  wrongPassphrase?: boolean
+  error?: string
+  mode?: ProjectExportMode
+  exportedAt?: string
+  appVersion?: string
+  projectCount?: number
+  projects: ImportPreviewProjectItem[]
+  hasSettings: boolean
+  settingsSummary?: Partial<AppSettings>
+}
+
+export interface ImportProjectSelection {
+  index: number
+  strategy: ImportConflictStrategy
+  localPathOverride?: string
+  privateKeyPathOverride?: string
+}
+
+export interface ImportApplyRequest {
+  filePath: string
+  passphrase?: string
+  selections: ImportProjectSelection[]
+  importSettings: boolean
+}
+
+export interface ImportApplyResult {
+  importedCount: number
+  updatedCount: number
+  skippedCount: number
+  settingsImported: boolean
+  importedProjectIds: string[]
+}

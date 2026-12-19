@@ -1,5 +1,14 @@
 import React from 'react'
-import { FolderGit2, Pencil, Plus, Server, Trash2, Zap } from 'lucide-react'
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  FolderGit2,
+  Pencil,
+  Plus,
+  Server,
+  Trash2,
+  Zap
+} from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 
 export const ProjectSidebar: React.FC = () => {
@@ -10,6 +19,8 @@ export const ProjectSidebar: React.FC = () => {
     selectProject,
     openNewProjectModal,
     openEditProjectModal,
+    openExportModal,
+    openImportModal,
     deleteProject
   } = useAppStore()
 
@@ -156,6 +167,28 @@ export const ProjectSidebar: React.FC = () => {
             )
           })
         )}
+      </div>
+
+      {/* Bottom Import / Export Action Bar */}
+      <div className="px-2.5 py-2.5 border-t border-ios-border flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={openImportModal}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label text-xs font-medium transition active:scale-[0.98]"
+          title="从配置文件导入项目与偏好设置"
+        >
+          <ArrowDownToLine className="w-3.5 h-3.5 text-ios-green" />
+          导入
+        </button>
+        <button
+          type="button"
+          onClick={openExportModal}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label text-xs font-medium transition active:scale-[0.98]"
+          title="导出项目配置（支持脱敏导出与口令加密含密码备份）"
+        >
+          <ArrowUpFromLine className="w-3.5 h-3.5 text-ios-blue" />
+          导出
+        </button>
       </div>
     </aside>
   )

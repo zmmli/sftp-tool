@@ -1,7 +1,7 @@
 {
   "name": "sftp-auto-sync",
-  "version": "1.2.1",
-  "description": "AI-friendly Windows SFTP real-time auto-sync desktop app",
+  "version": "1.2.2",
+  "description": "AI-friendly cross-platform SFTP real-time auto-sync desktop app for Windows and macOS",
   "main": "./out/main/index.js",
   "author": "SFTP Auto-Sync",
   "license": "MIT",
@@ -15,7 +15,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build:win": "npm run build && electron-builder --win --dir",
-    "dist:win": "npm run build && electron-builder --win"
+    "dist:win": "npm run build && electron-builder --win",
+    "build:mac": "npm run build && electron-builder --mac --dir",
+    "dist:mac": "npm run build && electron-builder --mac"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

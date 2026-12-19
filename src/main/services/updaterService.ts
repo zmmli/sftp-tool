@@ -57,6 +57,8 @@ export class UpdaterService extends EventEmitter {
     if (!app.isPackaged) return false
     // Portable single-exe builds set PORTABLE_EXECUTABLE_FILE and cannot do NSIS in-place update
     if (process.env.PORTABLE_EXECUTABLE_FILE) return false
+    // Unsigned macOS builds cannot use Squirrel.Mac in-place update without Apple Developer signing
+    if (process.platform === 'darwin') return false
     // electron-builder generates app-update.yml inside resources/ for NSIS builds
     const updateCfgPath = path.join(process.resourcesPath, 'app-update.yml')
     return fs.existsSync(updateCfgPath)

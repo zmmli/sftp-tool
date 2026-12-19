@@ -153,17 +153,24 @@ export const SshTerminalWorkspace: React.FC<SshTerminalWorkspaceProps> = ({ proj
     termRef.current = term
     fitRef.current = fitAddon
 
-    // Support Ctrl+Shift+C copy and Ctrl+Shift+V / Ctrl+V paste smoothly
+    // Support Ctrl+Shift+C/V (Windows/Linux) and Cmd+C/V (macOS) smoothly
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== 'keydown') return true
-      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
+      const isCopyShortcut =
+        (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') ||
+        (ev.metaKey && !ev.ctrlKey && ev.code === 'KeyC')
+      if (isCopyShortcut) {
         const sel = term.getSelection()
         if (sel) {
           void navigator.clipboard.writeText(sel)
+          return false
         }
-        return false
+        return !ev.metaKey
       }
-      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
+      const isPasteShortcut =
+        (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') ||
+        (ev.metaKey && !ev.ctrlKey && ev.code === 'KeyV')
+      if (isPasteShortcut) {
         void navigator.clipboard.readText().then((txt) => {
           if (txt) void window.sftpApi.sshWrite(project.id, txt)
         })
@@ -430,7 +437,7 @@ export const SshTerminalWorkspace: React.FC<SshTerminalWorkspaceProps> = ({ proj
       {/* Footer Tips */}
       <div className="px-4 py-1.5 border-t border-ios-border bg-ios-bg/60 flex items-center justify-between text-[11px] text-ios-tertiary shrink-0 select-none">
         <span>提示：切换其他视图时 SSH 会话会在后台保持连接</span>
-        <span>右键复制/粘贴 · Ctrl+Shift+C 复制 · Ctrl+Shift+V 粘贴</span>
+        <span>右键复制/粘贴 · Ctrl+Shift+C / ⌘C 复制 · Ctrl+Shift+V / ⌘V 粘贴</span>
       </div>
     </div>
   )

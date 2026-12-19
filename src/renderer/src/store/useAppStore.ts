@@ -40,6 +40,10 @@ interface AppStore {
   // Modals
   projectModalOpen: boolean
   editingProject: ProjectConfig | null
+  transferModal: {
+    open: boolean
+    mode: 'export' | 'import'
+  }
   diffModal: {
     open: boolean
     loading: boolean
@@ -61,6 +65,9 @@ interface AppStore {
   openNewProjectModal: () => void
   openEditProjectModal: (project: ProjectConfig) => void
   closeProjectModal: () => void
+  openExportModal: () => void
+  openImportModal: () => void
+  closeTransferModal: () => void
   saveProject: (input: ProjectInput) => Promise<ProjectConfig>
   deleteProject: (projectId: string) => Promise<void>
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
@@ -120,6 +127,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   projectModalOpen: false,
   editingProject: null,
+  transferModal: {
+    open: false,
+    mode: 'export'
+  },
   diffModal: {
     open: false,
     loading: false,
@@ -247,6 +258,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
         })
       }),
+      api.onSettingsChanged((settings) => {
+        set({ settings })
+      }),
       api.onUpdateState((updateState) => {
         set({ updateState })
       }),
@@ -279,6 +293,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   openNewProjectModal: () => set({ projectModalOpen: true, editingProject: null }),
   openEditProjectModal: (project) => set({ projectModalOpen: true, editingProject: project }),
   closeProjectModal: () => set({ projectModalOpen: false, editingProject: null }),
+  openExportModal: () => set({ transferModal: { open: true, mode: 'export' } }),
+  openImportModal: () => set({ transferModal: { open: true, mode: 'import' } }),
+  closeTransferModal: () => set((s) => ({ transferModal: { ...s.transferModal, open: false } })),
 
   saveProject: async (input) => {
     const saved = await window.sftpApi.saveProject(input)

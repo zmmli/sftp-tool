@@ -14,9 +14,13 @@ import type {
   GitDiffResult,
   GitSafeOpResult,
   GitStatusResult,
+  ImportApplyRequest,
+  ImportApplyResult,
+  ImportPreviewResult,
   LocalTextFileContent,
   MarkdownFileItem,
   ProjectConfig,
+  ProjectExportRequest,
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
@@ -47,6 +51,11 @@ import {
 } from './localFiles'
 import { resolveLocalPath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
+import {
+  applyImportBundle,
+  buildExportBundleJson,
+  previewImportBundle
+} from './projectTransfer'
 import { SftpManager } from './sftpManager'
 import { SshTerminalService } from './sshTerminalService'
 import { UploadQueue } from './uploadQueue'
@@ -261,6 +270,51 @@ export class SyncOrchestrator extends EventEmitter {
     const settings = this.store.saveSettings(patch)
     this.emit('settings-changed', settings)
     return settings
+  }
+
+  public exportProjectsBundle(
+    req: ProjectExportRequest,
+    appVersion: string
+  ): { json: string; exportedProjectCount: number; includedSettings: boolean } {
+    return buildExportBundleJson(this.store, req, appVersion)
+  }
+
+  private readBundleFileSafe(filePath: string): string {
+    const MAX_BUNDLE_BYTES = 5 * 1024 * 1024
+    const stat = fs.statSync(filePath)
+    if (!stat.isFile()) {
+      throw new Error('所选路径不是有效文件')
+    }
+    if (stat.size > MAX_BUNDLE_BYTES) {
+      throw new Error('配置文件体积超过 5 MB，不是有效的项目配置文件')
+    }
+    return fs.readFileSync(filePath, 'utf8')
+  }
+
+  public previewImportBundleFile(filePath: string, passphrase?: string): ImportPreviewResult {
+    try {
+      const rawJson = this.readBundleFileSafe(filePath)
+      return previewImportBundle(this.store, filePath, rawJson, passphrase)
+    } catch (err) {
+      return {
+        filePath,
+        requiresPassphrase: false,
+        error: err instanceof Error ? err.message : String(err),
+        projects: [],
+        hasSettings: false
+      }
+    }
+  }
+
+  public applyImportBundleFile(req: ImportApplyRequest): ImportApplyResult {
+    const rawJson = this.readBundleFileSafe(req.filePath)
+    return applyImportBundle(
+      this.store,
+      rawJson,
+      req,
+      (input) => this.saveProject(input),
+      (patch) => this.saveSettings(patch)
+    )
   }
 
   private resolveEffectiveSftpConfig(
