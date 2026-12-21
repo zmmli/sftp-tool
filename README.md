@@ -1,15 +1,9 @@
 <div align="center">
   <img src="./resources/icon.png" alt="SFTP Auto-Sync Logo" width="88" height="88" />
-  <h1>SFTP Auto-Sync</h1>
+  <h1>SFTP Auto-Sync｜SFTP 自动同步与远程开发工具</h1>
   <p><strong>面向 AI 辅助开发的跨平台（Windows / macOS）SFTP 实时自动同步、Sublime 代码编辑、Git 管理与 SSH 终端一体化桌面工具</strong></p>
 
   <p>
-    <a href="https://github.com/zmmli/sftp-tool/releases/latest">
-      <img src="https://img.shields.io/github/v/release/zmmli/sftp-tool?style=flat-square&color=007aff&label=最新版本" alt="Latest Release" />
-    </a>
-    <a href="https://github.com/zmmli/sftp-tool/releases">
-      <img src="https://img.shields.io/github/downloads/zmmli/sftp-tool/total?style=flat-square&color=34c759&label=总下载量" alt="Downloads" />
-    </a>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6?style=flat-square" alt="Windows | macOS" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
   </p>
