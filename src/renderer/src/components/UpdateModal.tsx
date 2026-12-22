@@ -162,7 +162,7 @@ export const UpdateModal: React.FC = () => {
                 新版本 v{state?.latestVersion} 已下载就绪
               </div>
               <p className="text-[11px] text-ios-secondary">
-                点击下方按钮将自动停止文件监听、安全断开 SFTP 连接并重启安装更新。
+                点击下方按钮将自动停止文件监听、断开服务器连接并重启安装更新。
               </p>
             </div>
           )}

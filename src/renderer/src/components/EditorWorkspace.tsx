@@ -1668,7 +1668,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                     onClick={() => void handleSave(true)}
                     disabled={saving}
                     className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-ios-green/15 hover:bg-ios-green/25 text-[#1e8e3e] dark:text-[#30d158] text-xs font-medium disabled:opacity-40 transition active:scale-95"
-                    title="保存文件并立即上传到远程 SFTP 服务器"
+                    title="保存文件并立即上传到远程服务器"
                   >
                     <UploadCloud className="w-3 h-3" />
                     保存并上传
@@ -2211,7 +2211,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
                 >
                   <Upload className="w-3.5 h-3.5 text-ios-green" />
-                  上传此目录到 SFTP
+                  上传此目录到服务器
                 </button>
               </>
             ) : (
@@ -2235,7 +2235,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
                 >
                   <Upload className="w-3.5 h-3.5 text-ios-green" />
-                  立即上传到 SFTP
+                  立即上传到服务器
                 </button>
                 <button
                   type="button"

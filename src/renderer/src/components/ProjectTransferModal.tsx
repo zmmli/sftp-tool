@@ -391,7 +391,7 @@ export const ProjectTransferModal: React.FC = () => {
                     </span>
                   </div>
                   <p className="text-[11px] text-ios-secondary leading-relaxed">
-                    不含任何 SFTP 密码与私钥口令，输出明文 JSON，适合团队协作或版本库归档。
+                    不含任何登录密码与私钥口令，输出明文 JSON，适合团队协作或版本库归档。
                   </p>
                 </button>
 
@@ -508,7 +508,7 @@ export const ProjectTransferModal: React.FC = () => {
                           <div className="min-w-0">
                             <div className="font-medium text-ios-label truncate">{proj.name}</div>
                             <div className="text-[11px] font-mono text-ios-secondary truncate">
-                              {proj.sftp.username}@{proj.sftp.host}:{proj.sftp.port} → {proj.remotePath}
+                              {(proj.sftp.protocol ?? 'sftp').toUpperCase()} · {proj.sftp.username}@{proj.sftp.host}:{proj.sftp.port} → {proj.remotePath}
                             </div>
                           </div>
                         </div>
@@ -815,7 +815,7 @@ export const ProjectTransferModal: React.FC = () => {
                                     )}
                                   </div>
                                   <div className="text-[11px] font-mono text-ios-secondary truncate mt-0.5">
-                                    {item.username}@{item.host}:{item.port} → {item.remotePath}
+                                    {item.protocol.toUpperCase()} · {item.username}@{item.host}:{item.port} → {item.remotePath}
                                   </div>
                                 </div>
                               </label>
@@ -842,7 +842,7 @@ export const ProjectTransferModal: React.FC = () => {
                               <div className="pl-6 space-y-1.5">
                                 {item.conflictWith && strategy === 'overwrite' && !item.hasSecretInBundle && (
                                   <div className="text-[11px] text-ios-blue">
-                                    覆盖更新时将自动保留本地「{item.conflictWith.projectName}」已保存的密码凭证
+                                    仅当协议、服务器、端口、账号和认证方式一致时，才会保留本地凭证。
                                   </div>
                                 )}
 

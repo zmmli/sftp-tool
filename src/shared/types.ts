@@ -1,6 +1,9 @@
 export type SftpAuthType = 'password' | 'privateKey'
+export type TransferProtocol = 'sftp' | 'ftp'
 
 export interface SftpConnectionConfig {
+  /** Older projects and backups omit protocol and always use SFTP. */
+  protocol?: TransferProtocol
   host: string
   port: number
   username: string
@@ -10,6 +13,26 @@ export interface SftpConnectionConfig {
   /** Whether a secret is already saved on disk (sent to renderer instead of plaintext secret) */
   hasSecret?: boolean
   privateKeyPath?: string
+}
+
+export function defaultPort(protocol: TransferProtocol = 'sftp'): number {
+  return protocol === 'ftp' ? 21 : 22
+}
+
+export function protocolLabel(config: SftpConnectionConfig): string {
+  return config.protocol === 'ftp' ? 'FTP' : 'SFTP'
+}
+
+/** Never forward stored credentials to a different server, account or protocol. */
+export function sameLogin(a: SftpConnectionConfig, b: SftpConnectionConfig): boolean {
+  return (
+    (a.protocol ?? 'sftp') === (b.protocol ?? 'sftp') &&
+    a.host.trim().toLowerCase() === b.host.trim().toLowerCase() &&
+    (a.port || defaultPort(a.protocol)) === (b.port || defaultPort(b.protocol)) &&
+    a.username.trim() === b.username.trim() &&
+    a.authType === b.authType &&
+    (a.authType !== 'privateKey' || a.privateKeyPath === b.privateKeyPath)
+  )
 }
 
 export interface ProjectSyncConfig {
@@ -354,6 +377,7 @@ export interface ProjectExportResult {
 
 export interface ImportPreviewProjectItem {
   index: number
+  protocol: TransferProtocol
   name: string
   localPath: string
   remotePath: string

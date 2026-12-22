@@ -336,7 +336,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         statuses: { ...s.statuses, [projectId]: status },
         remoteRefreshTick: s.remoteRefreshTick + 1
       }))
-      get().showToast('success', 'SFTP 连接成功')
+      get().showToast('success', '服务器连接成功')
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       get().showToast('error', `连接失败: ${msg}`)
@@ -348,7 +348,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((s) => ({
       statuses: { ...s.statuses, [projectId]: status }
     }))
-    get().showToast('info', '已断开 SFTP 连接')
+    get().showToast('info', '已断开服务器连接')
   },
 
   toggleWatch: async (projectId, enabled) => {

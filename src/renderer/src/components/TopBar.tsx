@@ -24,7 +24,7 @@ import {
   UploadCloud,
   X
 } from 'lucide-react'
-import type { ProjectConfig, ProjectRuntimeStatus } from '@shared/types'
+import { protocolLabel, type ProjectConfig, type ProjectRuntimeStatus } from '@shared/types'
 import appIcon from '../assets/app-icon.png'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
@@ -151,7 +151,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   {project.name}
                 </span>
                 <span className="text-[11px] font-mono text-ios-secondary bg-ios-fill px-2.5 py-0.5 rounded-full truncate max-w-[175px]">
-                  {project.sftp.username}@{project.sftp.host}
+                  {protocolLabel(project.sftp)} · {project.sftp.username}@{project.sftp.host}
                 </span>
                 <span
                   title={status?.connectionError}
@@ -202,18 +202,20 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                       </span>
                     )}
                   </button>
-                  <button
-                    onClick={() => setActiveView('terminal')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
-                      activeView === 'terminal'
-                        ? 'bg-ios-card text-ios-label shadow-ios-pill'
-                        : 'text-ios-secondary hover:text-ios-label'
-                    }`}
-                    title="内置交互式 SSH 远程终端"
-                  >
-                    <Terminal className="w-3 h-3 text-ios-green" />
-                    终端
-                  </button>
+                  {project.sftp.protocol !== 'ftp' && (
+                    <button
+                      onClick={() => setActiveView('terminal')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
+                        activeView === 'terminal'
+                          ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                          : 'text-ios-secondary hover:text-ios-label'
+                      }`}
+                      title="内置交互式 SSH 远程终端"
+                    >
+                      <Terminal className="w-3 h-3 text-ios-green" />
+                      终端
+                    </button>
+                  )}
                 </div>
               </div>
             </>
@@ -463,7 +465,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
         </div>
       </header>
 
-      {/* Git <-> SFTP Auto-Pause Shield Banner */}
+      {/* Git auto-pause banner */}
       {project && gitShieldMsg && (
         <div className="mx-3 mt-2.5 px-4 py-2.5 rounded-2xl bg-ios-blue/12 border border-ios-blue/25 flex items-center justify-between gap-4 text-xs shadow-ios-card">
           <div className="flex items-center gap-2.5 text-ios-label">

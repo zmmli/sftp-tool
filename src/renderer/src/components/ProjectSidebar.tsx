@@ -143,7 +143,7 @@ export const ProjectSidebar: React.FC = () => {
                 >
                   <span className="inline-flex items-center gap-1 truncate">
                     <Server className="w-3 h-3 shrink-0 opacity-75" />
-                    <span className="truncate font-mono">{proj.sftp.host}</span>
+                    <span className="truncate font-mono">{(proj.sftp.protocol ?? 'sftp').toUpperCase()} · {proj.sftp.host}</span>
                   </span>
                   {activeJobs > 0 ? (
                     <span

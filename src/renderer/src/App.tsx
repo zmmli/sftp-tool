@@ -30,6 +30,7 @@ export default function App(): React.ReactElement {
     statuses,
     settings,
     activeView,
+    setActiveView,
     toast,
     init,
     openNewProjectModal,
@@ -57,6 +58,10 @@ export default function App(): React.ReactElement {
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null
   const activeStatus = activeProject ? statuses[activeProject.id] : undefined
+  const ftpSelected = activeProject?.sftp.protocol === 'ftp'
+  useEffect(() => {
+    if (ftpSelected && activeView === 'terminal') setActiveView('files')
+  }, [ftpSelected, activeView, setActiveView])
 
   return (
     <div className="h-screen w-screen flex flex-col bg-ios-bg text-ios-label overflow-hidden border border-ios-border/60">
@@ -71,7 +76,7 @@ export default function App(): React.ReactElement {
               <GitWorkspace project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
               <EditorWorkspace project={activeProject} status={activeStatus} />
-            ) : activeView === 'terminal' ? (
+            ) : activeView === 'terminal' && !ftpSelected ? (
               <SshTerminalWorkspace project={activeProject} />
             ) : (
               <DualFilePane project={activeProject} status={activeStatus} />
@@ -90,7 +95,7 @@ export default function App(): React.ReactElement {
                     欢迎使用 SFTP Auto-Sync
                   </h1>
                   <p className="text-[13px] text-ios-secondary leading-relaxed">
-                    专为 AI 辅助编程打造的 SFTP 自动同步工具。AI 工具在本地改完代码后，自动防抖捕获并秒级推送到远程服务器。
+                    支持 SFTP 和 FTP 自动同步。本地文件修改后，自动合并短时间内的变更并上传到远程服务器。
                   </p>
                 </div>
 
@@ -121,7 +126,7 @@ export default function App(): React.ReactElement {
                     className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-sm font-medium shadow-md shadow-[#007aff]/25 transition active:scale-[0.98]"
                   >
                     <FolderPlus className="w-4 h-4" />
-                    新建 SFTP 同步项目
+                    新建同步项目
                   </button>
                   <button
                     onClick={openImportModal}

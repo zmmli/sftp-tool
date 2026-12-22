@@ -335,7 +335,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
       if (res.queuedCount === 0) {
         showToast('info', '没有可上传的 Git 变更文件')
       } else {
-        showToast('success', `已将 ${res.queuedCount} 个 Git 变更文件推送到 SFTP 队列`)
+        showToast('success', `已将 ${res.queuedCount} 个 Git 变更文件加入上传队列`)
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -347,7 +347,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   const handleUploadSingleFile = async (relPath: string) => {
     try {
       await window.sftpApi.uploadPaths(project.id, [relPath], true)
-      showToast('info', `已加入 SFTP 上传队列：${relPath}`)
+      showToast('info', `已加入上传队列：${relPath}`)
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
     }
@@ -390,7 +390,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
       if (res.queuedCount === 0) {
         showToast('info', '该次提交中暂无存在于本地的可上传文件')
       } else {
-        showToast('success', `已将提交 ${hash.slice(0, 7)} 的 ${res.queuedCount} 个文件加入 SFTP 队列`)
+        showToast('success', `已将提交 ${hash.slice(0, 7)} 的 ${res.queuedCount} 个文件加入上传队列`)
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -413,7 +413,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
             </h2>
             <p className="text-xs text-ios-secondary leading-relaxed">
               {gitStatus.error ||
-                '初始化后即可在本软件内直接查看代码变更 Diff、一键提交推送，并与 SFTP 自动同步联动。'}
+                '初始化后即可在本软件内直接查看代码变更 Diff、一键提交推送，并与自动同步联动。'}
             </p>
           </div>
           {gitStatus.gitAvailable && (
@@ -535,7 +535,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
             onClick={() => void handlePull()}
             disabled={busyOp !== null}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-xs font-medium text-ios-label disabled:opacity-45 transition"
-            title="拉取远程代码（若正在 SFTP 监听，将自动暂停防误刷）"
+            title="拉取远程代码（若正在监听，将自动暂停上传）"
           >
             {busyOp === 'pull' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -578,19 +578,19 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
           </button>
         </div>
 
-        {/* Right: Signature Git -> SFTP Push Button */}
+        {/* Upload Git changes */}
         <button
           onClick={() => void handleUploadGitChanges()}
           disabled={!hasAnyChanges || busyOp === 'sftp-git'}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
-          title="仅将当前 Git 修改和新增的文件快速推送到 SFTP 服务器"
+          title="仅将当前 Git 修改和新增的文件快速推送到远程服务器"
         >
           {busyOp === 'sftp-git' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
             <UploadCloud className="w-3.5 h-3.5" />
           )}
-          上传 Git 变更到 SFTP ({gitStatus?.totalChanges ?? 0})
+          上传 Git 变更到服务器 ({gitStatus?.totalChanges ?? 0})
         </button>
       </div>
 
@@ -687,7 +687,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                         void handleUploadSingleFile(item.path)
                                       }}
                                       className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
-                                      title="上传此文件到 SFTP"
+                                      title="上传此文件到服务器"
                                     >
                                       <Upload className="w-3.5 h-3.5" />
                                     </button>
@@ -759,7 +759,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                         void handleUploadSingleFile(item.path)
                                       }}
                                       className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
-                                      title="上传此文件到 SFTP"
+                                      title="上传此文件到服务器"
                                     >
                                       <Upload className="w-3.5 h-3.5" />
                                     </button>
@@ -939,7 +939,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                               ) : (
                                 <UploadCloud className="w-3 h-3" />
                               )}
-                              上传本次提交文件到 SFTP
+                              上传本次提交文件到服务器
                             </button>
                           </div>
                           <div className="space-y-0.5 max-h-48 overflow-y-auto">
@@ -1036,7 +1036,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                     <button
                       onClick={() => void openDiffModal(project.id, selectedFile.path)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-fill hover:bg-ios-fill-strong text-[11px] font-medium text-ios-label transition"
-                      title="与远程 SFTP 文件对比"
+                      title="与远程文件对比"
                     >
                       <ArrowLeftRight className="w-3 h-3 text-ios-blue" />
                       对比远程

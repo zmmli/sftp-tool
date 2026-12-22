@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { EventEmitter } from 'events'
 import fs from 'fs'
+import { protocolLabel, sameLogin } from '../../shared/types'
 import type {
   AppSettings,
   CopyMarkdownImageRequest,
@@ -97,6 +98,8 @@ export class SyncOrchestrator extends EventEmitter {
 
     this.sftp.on('connection-change', ({ projectId, state, error }) => {
       this.emitStatus(projectId)
+      const config = this.store.getProjectPublic(projectId)?.sftp
+      const label = config ? protocolLabel(config) : '服务器'
       if (state === 'reconnecting' && error) {
         this.pushLog(projectId, {
           direction: 'system',
@@ -107,13 +110,13 @@ export class SyncOrchestrator extends EventEmitter {
         this.pushLog(projectId, {
           direction: 'system',
           level: 'success',
-          message: 'SFTP 已连接'
+          message: `${label} 已连接`
         })
       } else if (state === 'error' && error) {
         this.pushLog(projectId, {
           direction: 'system',
           level: 'error',
-          message: `SFTP 连接错误: ${error}`,
+          message: `${label} 连接错误: ${error}`,
           error
         })
       }
@@ -129,7 +132,7 @@ export class SyncOrchestrator extends EventEmitter {
     this.sftp.on('reconnect-exhausted', ({ projectId, error }) => {
       const proj = this.store.getProjectPublic(projectId)
       this.emit('notify-error', {
-        title: `SFTP 重连失败 - ${proj?.name ?? projectId}`,
+        title: `${proj ? protocolLabel(proj.sftp) : '服务器'} 重连失败 - ${proj?.name ?? projectId}`,
         body: error
       })
     })
@@ -204,6 +207,12 @@ export class SyncOrchestrator extends EventEmitter {
     })
   }
 
+  private requirePublicProject(projectId: string): ProjectConfig {
+    const project = this.store.getProjectPublic(projectId)
+    if (!project) throw new Error(`项目不存在: ${projectId}`)
+    return project
+  }
+
   private requireProjectWithSecret(projectId: string): ProjectConfig {
     const project = this.store.getProjectWithSecret(projectId)
     if (!project) {
@@ -217,7 +226,23 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public saveProject(input: ProjectInput): ProjectConfig {
+    const previous = input.id ? this.store.getProjectPublic(input.id) : undefined
     const saved = this.store.saveProject(input)
+    if (previous && !sameLogin(previous.sftp, saved.sftp)) {
+      // Detach the old transport synchronously so no queued work can cross targets.
+      this.ssh.disconnect(saved.id)
+      this.ssh.clearHistory(saved.id)
+      void this.sftp.disconnect(saved.id)
+      const rt = this.runtimes.get(saved.id)
+      if (rt) {
+        this.runtimes.delete(saved.id)
+        rt.queue.cancelAll()
+        void rt.watcher.stop().catch((err) => this.emit('notify-error', {
+          title: '停止原项目监听失败',
+          body: String(err)
+        }))
+      }
+    }
     const withSecret = this.store.getProjectWithSecret(saved.id)
     if (withSecret && this.runtimes.has(saved.id)) {
       this.ensureRuntime(withSecret)
@@ -323,9 +348,9 @@ export class SyncOrchestrator extends EventEmitter {
   ): SftpConnectionConfig {
     const effectiveSftp: SftpConnectionConfig = { ...sftp }
     // Reuse stored encrypted secret if editing an existing project without retyping password
-    if (!effectiveSftp.secret && projectId) {
+    if (!effectiveSftp.secret && effectiveSftp.hasSecret !== false && projectId) {
       const existing = this.store.getProjectWithSecret(projectId)
-      if (existing?.sftp.secret) {
+      if (existing?.sftp.secret && sameLogin(existing.sftp, effectiveSftp)) {
         effectiveSftp.secret = existing.sftp.secret
       }
     }
@@ -372,22 +397,7 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public updateProjectRemotePath(projectId: string, remotePath: string): ProjectConfig {
-    const project = this.requireProjectWithSecret(projectId)
-    return this.saveProject({
-      id: project.id,
-      name: project.name,
-      localPath: project.localPath,
-      remotePath,
-      sftp: {
-        host: project.sftp.host,
-        port: project.sftp.port,
-        username: project.sftp.username,
-        authType: project.sftp.authType,
-        privateKeyPath: project.sftp.privateKeyPath,
-        hasSecret: project.sftp.hasSecret
-      },
-      sync: { ...project.sync }
-    })
+    return this.saveProject({ ...this.requirePublicProject(projectId), remotePath })
   }
 
   public getRuntimeStatus(projectId: string): ProjectRuntimeStatus {
@@ -780,25 +790,14 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public addIgnorePattern(projectId: string, pattern: string): ProjectConfig {
-    const project = this.requireProjectWithSecret(projectId)
+    const project = this.requirePublicProject(projectId)
     const trimmed = pattern.trim()
     const patterns = [...project.sync.ignorePatterns]
     if (trimmed && !patterns.includes(trimmed)) {
       patterns.push(trimmed)
     }
     return this.saveProject({
-      id: project.id,
-      name: project.name,
-      localPath: project.localPath,
-      remotePath: project.remotePath,
-      sftp: {
-        host: project.sftp.host,
-        port: project.sftp.port,
-        username: project.sftp.username,
-        authType: project.sftp.authType,
-        privateKeyPath: project.sftp.privateKeyPath,
-        hasSecret: project.sftp.hasSecret
-      },
+      ...project,
       sync: {
         ...project.sync,
         ignorePatterns: patterns
@@ -844,7 +843,7 @@ export class SyncOrchestrator extends EventEmitter {
       this.pushLog(projectId, {
         direction: 'system',
         level: 'warn',
-        message: `执行 ${opName} 前已自动暂停 SFTP 上传（防切分支/拉取误刷服务器）`
+        message: `执行 ${opName} 前已自动暂停上传（防切分支/拉取误刷服务器）`
       })
       this.emitStatus(projectId)
       return true
@@ -948,7 +947,7 @@ export class SyncOrchestrator extends EventEmitter {
       output,
       sftpAutoPaused,
       message: sftpAutoPaused
-        ? 'Git Pull 完成（SFTP 已自动暂停以防误刷，可一键恢复监听或同步差异）'
+        ? 'Git Pull 完成（自动上传已暂停，可一键恢复监听或同步差异）'
         : 'Git Pull 完成'
     }
   }
@@ -973,7 +972,7 @@ export class SyncOrchestrator extends EventEmitter {
       output,
       sftpAutoPaused,
       message: sftpAutoPaused
-        ? `已切换到分支 ${branchName}（SFTP 已自动暂停以防误刷）`
+        ? `已切换到分支 ${branchName}（自动上传已暂停以防误刷）`
         : `已切换到分支 ${branchName}`
     }
   }
@@ -1022,6 +1021,7 @@ export class SyncOrchestrator extends EventEmitter {
     const project = this.requireProjectWithSecret(projectId)
     const rt = this.ensureRuntime(project)
     const status = await this.git.getStatus(project.localPath)
+    if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
     if (!status.isRepo) {
       throw new Error('当前项目不是 Git 仓库')
     }
@@ -1060,7 +1060,7 @@ export class SyncOrchestrator extends EventEmitter {
     this.pushLog(projectId, {
       direction: 'system',
       level: 'info',
-      message: `Git → SFTP：已将 ${candidates.size} 个 Git 变更文件加入上传队列`
+      message: `Git → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个 Git 变更文件加入上传队列`
     })
 
     return { queuedCount: candidates.size }
@@ -1073,6 +1073,7 @@ export class SyncOrchestrator extends EventEmitter {
     const project = this.requireProjectWithSecret(projectId)
     const rt = this.ensureRuntime(project)
     const files = await this.git.getCommitFiles(project.localPath, commitHash)
+    if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
 
     const candidates = new Set<string>()
     for (const f of files) {
@@ -1106,7 +1107,7 @@ export class SyncOrchestrator extends EventEmitter {
     this.pushLog(projectId, {
       direction: 'system',
       level: 'info',
-      message: `Git Commit (${commitHash.slice(0, 7)}) → SFTP：已将 ${candidates.size} 个文件加入上传队列`
+      message: `Git Commit (${commitHash.slice(0, 7)}) → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个文件加入上传队列`
     })
 
     return { queuedCount: candidates.size }

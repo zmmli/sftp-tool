@@ -3,6 +3,7 @@ import fs from 'fs'
 import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
+  defaultPort,
   type AppSettings,
   type ImportApplyRequest,
   type ImportApplyResult,
@@ -13,7 +14,8 @@ import {
   type ProjectExportRequest,
   type ProjectInput,
   type ProjectSyncConfig,
-  type SftpAuthType
+  type SftpAuthType,
+  type TransferProtocol
 } from '../../shared/types'
 import { normalizeRemotePath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
@@ -31,6 +33,7 @@ interface BundleProjectRecord {
   localPath: string
   remotePath: string
   sftp: {
+    protocol: TransferProtocol
     host: string
     port: number
     username: string
@@ -173,9 +176,12 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
   const remotePathRaw = typeof obj.remotePath === 'string' ? obj.remotePath.trim() : ''
   if (!name || !host || !username || !remotePathRaw) return null
 
+  const protocol = sftpRaw.protocol ?? 'sftp'
+  if (protocol !== 'sftp' && protocol !== 'ftp') return null
   const authType: SftpAuthType = sftpRaw.authType === 'privateKey' ? 'privateKey' : 'password'
+  if (protocol === 'ftp' && authType !== 'password') return null
   const portNum = Number(sftpRaw.port)
-  const port = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 22
+  const port = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : defaultPort(protocol)
   const localPath = typeof obj.localPath === 'string' ? obj.localPath.trim() : ''
   const privateKeyPath =
     authType === 'privateKey' && typeof sftpRaw.privateKeyPath === 'string' && sftpRaw.privateKeyPath.trim()
@@ -191,6 +197,7 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
     localPath,
     remotePath: normalizeRemotePath(remotePathRaw),
     sftp: {
+      protocol,
       host,
       port,
       username,
@@ -220,7 +227,8 @@ function findConflict(
 
   const nameMatch = existingProjects.find((p) => p.name.trim().toLowerCase() === nameLower)
   const targetMatch = existingProjects.find(
-    (p) => targetSignature(p.sftp.host, p.sftp.port, p.sftp.username, p.remotePath) === sig
+    (p) => (p.sftp.protocol ?? 'sftp') === candidate.sftp.protocol &&
+      targetSignature(p.sftp.host, p.sftp.port, p.sftp.username, p.remotePath) === sig
   )
 
   if (nameMatch && targetMatch && nameMatch.id === targetMatch.id) {
@@ -310,6 +318,7 @@ export function buildExportBundleJson(
       localPath,
       remotePath: full.remotePath,
       sftp: {
+        protocol: full.sftp.protocol ?? 'sftp',
         host: full.sftp.host,
         port: full.sftp.port,
         username: full.sftp.username,
@@ -558,6 +567,7 @@ export function previewImportBundle(
     name: item.name,
     localPath: item.localPath,
     remotePath: item.remotePath,
+    protocol: item.sftp.protocol,
     host: item.sftp.host,
     port: item.sftp.port,
     username: item.sftp.username,
@@ -638,12 +648,13 @@ export function applyImportBundle(
         localPath: effectiveLocalPath,
         remotePath: record.remotePath,
         sftp: {
+          protocol: record.sftp.protocol,
           host: record.sftp.host,
           port: record.sftp.port,
           username: record.sftp.username,
           authType: record.sftp.authType,
           privateKeyPath: effectiveKeyPath,
-          // Keep existing local DPAPI secret when overwriting from a sanitized bundle
+          // ProjectStore only retains a saved secret for the same login.
           secret: record.sftp.secret || undefined,
           hasSecret: record.sftp.secret ? true : existing?.sftp.hasSecret
         },
@@ -661,6 +672,7 @@ export function applyImportBundle(
       localPath: effectiveLocalPath,
       remotePath: record.remotePath,
       sftp: {
+        protocol: record.sftp.protocol,
         host: record.sftp.host,
         port: record.sftp.port,
         username: record.sftp.username,

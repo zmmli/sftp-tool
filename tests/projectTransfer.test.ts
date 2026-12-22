@@ -40,6 +40,43 @@ afterEach(() => {
 })
 
 describe('Project Import / Export (sanitized & encrypted)', () => {
+  it.each(['sanitized', 'encrypted'] as const)('round-trips FTP without inheriting an SSH password (%s)', (mode) => {
+    const src = new ProjectStore(makeTempDir('ftp-src-'), makeMockCipher('src'))
+    const dest = new ProjectStore(makeTempDir('ftp-dest-'), makeMockCipher('dest'))
+    const project = src.saveProject({
+      name: 'site', localPath: makeTempDir('ftp-site-'), remotePath: '/public_html',
+      sftp: {
+        protocol: 'ftp', host: 'localhost', port: 2121, username: 'user',
+        authType: 'password', secret: 'test-ftp-password'
+      },
+      sync: { ...DEFAULT_SYNC_CONFIG }
+    })
+    const old = dest.saveProject({
+      ...project, sftp: { ...project.sftp, protocol: 'sftp', secret: 'test-ssh-password' }
+    })
+    const passphrase = 'test-only'
+    const { json } = buildExportBundleJson(src, {
+      projectIds: [project.id], mode, passphrase, includeSettings: false, includeLocalPaths: true
+    }, '1.2.2')
+    expect(json).not.toContain('test-ftp-password')
+    const preview = previewImportBundle(dest, 'backup.json', json, passphrase)
+    expect(preview.projects[0]).toMatchObject({
+      protocol: 'ftp', port: 2121, conflictWith: { reason: 'name' }
+    })
+    applyImportBundle(dest, json, {
+      filePath: 'backup.json', passphrase, selections: [{ index: 0, strategy: 'overwrite' }],
+      importSettings: false
+    }, (input) => dest.saveProject(input), (patch) => dest.saveSettings(patch))
+    const imported = dest.getProjectWithSecret(old.id)!
+    expect(imported.sftp.protocol).toBe('ftp')
+    expect(imported.sftp.secret).toBe(mode === 'encrypted' ? 'test-ftp-password' : undefined)
+    if (mode === 'sanitized') {
+      const legacy = JSON.parse(json)
+      delete legacy.payload.projects[0].sftp.protocol
+      expect(previewImportBundle(dest, 'legacy.json', JSON.stringify(legacy)).projects[0].protocol).toBe('sftp')
+    }
+  })
+
   it('exports sanitized bundle without secrets or local paths and imports with path override + settings', () => {
     const srcStoreDir = makeTempDir('sftp-export-src-')
     const dstStoreDir = makeTempDir('sftp-export-dst-')

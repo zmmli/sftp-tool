@@ -22,7 +22,7 @@ import {
   Trash2,
   Upload
 } from 'lucide-react'
-import type { FileSyncBadge, FileTreeNode, ProjectConfig, ProjectRuntimeStatus } from '@shared/types'
+import { protocolLabel, type FileSyncBadge, type FileTreeNode, type ProjectConfig, type ProjectRuntimeStatus } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatBytes, formatDateTime } from '../utils/format'
 import { RemoteDirPickerModal } from './RemoteDirPickerModal'
@@ -470,7 +470,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
         </div>
       </div>
 
-      {/* RIGHT CARD: REMOTE SFTP FILES */}
+      {/* Remote files */}
       <div className="flex flex-col min-h-0 min-w-0 rounded-2xl bg-ios-card border border-ios-border shadow-ios-card overflow-hidden">
         <div className="px-4 py-3 border-b border-ios-border space-y-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
@@ -490,7 +490,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
               <button
                 onClick={() => setRemotePickerOpen(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label transition"
-                title="连接 SFTP 浏览目录并更换远程目标目录"
+                title="连接服务器并更换远程目标目录"
               >
                 <FolderSearch className="w-3 h-3 text-ios-green" />
                 指定目录
@@ -543,7 +543,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                 onClick={() => void connectProject(project.id)}
                 className="px-5 py-2 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm transition active:scale-95"
               >
-                立即连接 SFTP
+                立即连接 {protocolLabel(project.sftp)}
               </button>
             </div>
           ) : remoteLoading && remoteFiles.length === 0 ? (

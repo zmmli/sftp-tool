@@ -3,9 +3,12 @@ import fs from 'fs'
 import path from 'path'
 import {
   DEFAULT_SYNC_CONFIG,
+  defaultPort,
+  sameLogin,
   type AppSettings,
   type ProjectConfig,
-  type ProjectInput
+  type ProjectInput,
+  type SftpConnectionConfig
 } from '../../shared/types'
 import { normalizeRemotePath } from './pathUtils'
 
@@ -15,13 +18,8 @@ export interface SecretCipher {
 }
 
 interface StoredProjectRecord extends Omit<ProjectConfig, 'sftp'> {
-  sftp: {
-    host: string
-    port: number
-    username: string
-    authType: 'password' | 'privateKey'
+  sftp: Omit<SftpConnectionConfig, 'secret' | 'hasSecret'> & {
     encryptedSecret?: string
-    privateKeyPath?: string
   }
 }
 
@@ -88,6 +86,7 @@ export class ProjectStore {
     return {
       ...record,
       sftp: {
+        protocol: record.sftp.protocol ?? 'sftp',
         host: record.sftp.host,
         port: record.sftp.port,
         username: record.sftp.username,
@@ -125,18 +124,9 @@ export class ProjectStore {
         decryptedSecret = undefined
       }
     }
-    return {
-      ...this.toPublicProject(rec),
-      sftp: {
-        host: rec.sftp.host,
-        port: rec.sftp.port,
-        username: rec.sftp.username,
-        authType: rec.sftp.authType,
-        privateKeyPath: rec.sftp.privateKeyPath,
-        hasSecret: Boolean(rec.sftp.encryptedSecret),
-        secret: decryptedSecret
-      }
-    }
+    const project = this.toPublicProject(rec)
+    project.sftp.secret = decryptedSecret
+    return project
   }
 
   public saveProject(input: ProjectInput): ProjectConfig {
@@ -146,7 +136,14 @@ export class ProjectStore {
       : -1
     const existing = existingIdx >= 0 ? this.data.projects[existingIdx] : undefined
 
-    let encryptedSecret = existing?.sftp.encryptedSecret
+    const protocol = input.sftp.protocol ?? 'sftp'
+    if (protocol !== 'sftp' && protocol !== 'ftp') throw new Error('不支持的传输协议')
+    if (protocol === 'ftp' && input.sftp.authType !== 'password') {
+      throw new Error('FTP 仅支持用户名和密码登录')
+    }
+    let encryptedSecret = existing && sameLogin(existing.sftp, input.sftp)
+      ? existing.sftp.encryptedSecret
+      : undefined
     if (typeof input.sftp.secret === 'string' && input.sftp.secret.length > 0) {
       encryptedSecret = this.cipher.encrypt(input.sftp.secret)
     } else if (input.sftp.hasSecret === false) {
@@ -159,18 +156,21 @@ export class ProjectStore {
       localPath: path.resolve(input.localPath.trim()),
       remotePath: normalizeRemotePath(input.remotePath),
       sftp: {
+        protocol,
         host: input.sftp.host.trim(),
-        port: Number(input.sftp.port) || 22,
+        port: Number(input.sftp.port) || defaultPort(protocol),
         username: input.sftp.username.trim(),
         authType: input.sftp.authType,
-        privateKeyPath: input.sftp.privateKeyPath?.trim() || undefined,
+        privateKeyPath: input.sftp.authType === 'privateKey'
+          ? input.sftp.privateKeyPath?.trim() || undefined
+          : undefined,
         encryptedSecret
       },
       sync: {
         ...DEFAULT_SYNC_CONFIG,
         ...input.sync,
         debounceMs: Math.max(100, Number(input.sync.debounceMs) || 350),
-        concurrency: Math.min(10, Math.max(1, Number(input.sync.concurrency) || 3)),
+        concurrency: protocol === 'ftp' ? 1 : Math.min(10, Math.max(1, Number(input.sync.concurrency) || 3)),
         burstThreshold: Math.max(10, Number(input.sync.burstThreshold) || 50)
       },
       createdAt: existing?.createdAt ?? now,

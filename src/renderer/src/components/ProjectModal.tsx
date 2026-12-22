@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   CheckCircle2,
   Fingerprint,
@@ -13,8 +13,12 @@ import {
 import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
+  defaultPort,
+  sameLogin,
   type ProjectInput,
-  type SftpAuthType
+  type SftpAuthType,
+  type SftpConnectionConfig,
+  type TransferProtocol
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
@@ -26,6 +30,8 @@ export const ProjectModal: React.FC = () => {
   const [name, setName] = useState('')
   const [localPath, setLocalPath] = useState('')
   const [remotePath, setRemotePath] = useState('/var/www/app')
+  const [protocol, setProtocol] = useState<TransferProtocol>('sftp')
+  const isFtp = protocol === 'ftp'
   const [host, setHost] = useState('')
   const [port, setPort] = useState('22')
   const [username, setUsername] = useState('root')
@@ -48,8 +54,24 @@ export const ProjectModal: React.FC = () => {
   const [remotePickerOpen, setRemotePickerOpen] = useState(false)
   const [trustedFingerprint, setTrustedFingerprint] = useState<string | null>(null)
 
+  const connection = useMemo<SftpConnectionConfig>(() => {
+    const config: SftpConnectionConfig = {
+      protocol,
+      host: host.trim(),
+      port: Number(port) || defaultPort(protocol),
+      username: username.trim(),
+      authType,
+      secret: secret || undefined,
+      privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
+    }
+    config.hasSecret = Boolean(editingProject?.sftp.hasSecret && sameLogin(editingProject.sftp, config))
+    return config
+  }, [protocol, host, port, username, authType, secret, privateKeyPath, editingProject])
+
   useEffect(() => {
     if (!projectModalOpen) return
+    setProtocol(editingProject?.sftp.protocol ?? 'sftp')
+    setRemotePickerOpen(false)
     setTestResult(null)
     setErrorMsg('')
     if (editingProject) {
@@ -95,7 +117,7 @@ export const ProjectModal: React.FC = () => {
     if (!projectModalOpen) return
     const h = host.trim()
     const p = Number(port) || 22
-    if (!h) {
+    if (!h || isFtp) {
       setTrustedFingerprint(null)
       return
     }
@@ -106,9 +128,32 @@ export const ProjectModal: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [projectModalOpen, host, port, testResult])
+  }, [projectModalOpen, isFtp, host, port, testResult])
+
+  useEffect(() => setTestResult(null), [connection])
 
   if (!projectModalOpen) return null
+
+  const changeProtocol = (next: TransferProtocol) => {
+    if (next === protocol) return
+    setProtocol(next)
+    const original = editingProject?.sftp
+    const restore = original && (original.protocol ?? 'sftp') === next
+    setPort(String(restore ? original.port : defaultPort(next)))
+    setAuthType(restore ? original.authType : 'password')
+    setPrivateKeyPath(restore ? original.privateKeyPath ?? '' : '')
+    setSecret('')
+    setErrorMsg('')
+    if (!editingProject) {
+      if (next === 'ftp') {
+        if (username === 'root') setUsername('')
+        if (remotePath === '/var/www/app') setRemotePath('/')
+      } else {
+        if (!username) setUsername('root')
+        if (remotePath === '/') setRemotePath('/var/www/app')
+      }
+    }
+  }
 
   const handlePickFolder = async () => {
     const picked = await window.sftpApi.pickFolder()
@@ -128,7 +173,7 @@ export const ProjectModal: React.FC = () => {
 
   const handleOpenRemotePicker = () => {
     if (!host.trim() || !username.trim()) {
-      setErrorMsg('请先填写下方的 SFTP 服务器地址与用户名，再连接浏览远程目录')
+      setErrorMsg('请先填写下方的服务器地址与用户名，再连接浏览远程目录')
       return
     }
     if (authType === 'privateKey' && !privateKeyPath.trim()) {
@@ -149,14 +194,7 @@ export const ProjectModal: React.FC = () => {
     try {
       const res = await window.sftpApi.testConnection(
         editingProject?.id,
-        {
-          host: host.trim(),
-          port: Number(port) || 22,
-          username: username.trim(),
-          authType,
-          secret: secret || undefined,
-          privateKeyPath: privateKeyPath.trim() || undefined
-        },
+        connection,
         remotePath.trim() || '/'
       )
       setTestResult(res)
@@ -170,7 +208,7 @@ export const ProjectModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!name.trim() || !localPath.trim() || !remotePath.trim() || !host.trim() || !username.trim()) {
-      setErrorMsg('请填写完整的项目名称、本地目录、远程目录及 SFTP 连接信息')
+      setErrorMsg('请填写完整的项目名称、本地目录、远程目录及连接信息')
       return
     }
     if (authType === 'privateKey' && !privateKeyPath.trim()) {
@@ -186,20 +224,12 @@ export const ProjectModal: React.FC = () => {
         name: name.trim(),
         localPath: localPath.trim(),
         remotePath: remotePath.trim(),
-        sftp: {
-          host: host.trim(),
-          port: Number(port) || 22,
-          username: username.trim(),
-          authType,
-          secret: secret || undefined,
-          hasSecret: editingProject?.sftp.hasSecret,
-          privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
-        },
+        sftp: connection,
         sync: {
           autoWatch,
           autoConnectOnStartup,
           debounceMs: Math.max(100, Number(debounceMs) || 350),
-          concurrency: Math.min(10, Math.max(1, Number(concurrency) || 3)),
+          concurrency: isFtp ? 1 : Math.min(10, Math.max(1, Number(concurrency) || 3)),
           burstThreshold: Math.max(10, Number(burstThreshold) || 50),
           deleteRemote,
           useGitignore,
@@ -226,7 +256,7 @@ export const ProjectModal: React.FC = () => {
         {/* iOS Sheet Header */}
         <div className="px-6 py-4 ios-glass border-b border-ios-border flex items-center justify-between shrink-0">
           <h2 className="text-[15px] font-semibold text-ios-label">
-            {editingProject ? `编辑项目 · ${editingProject.name}` : '新建 SFTP 同步项目'}
+            {editingProject ? `编辑项目 · ${editingProject.name}` : '新建同步项目'}
           </h2>
           <button
             onClick={closeProjectModal}
@@ -243,6 +273,36 @@ export const ProjectModal: React.FC = () => {
               项目目录映射
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3 shadow-ios-card">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-medium text-ios-label">传输协议</span>
+                <div className="inline-flex p-0.5 rounded-xl bg-ios-fill" role="group" aria-label="传输协议">
+                  {(['sftp', 'ftp'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={testing}
+                      aria-pressed={protocol === mode}
+                      onClick={() => changeProtocol(mode)}
+                      className={`px-6 py-1.5 rounded-[10px] font-medium transition ${
+                        protocol === mode ? 'bg-ios-card text-ios-blue shadow-ios-pill' : 'text-ios-secondary'
+                      }`}
+                    >
+                      {mode.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {isFtp && (
+                <div className="flex items-center gap-2 rounded-xl bg-ios-orange/10 px-3 py-2 text-ios-label">
+                  <ShieldAlert className="w-4 h-4 text-ios-orange shrink-0" />
+                  普通 FTP 使用被动模式，密码和文件以明文传输。请仅在可信网络中使用。
+                </div>
+              )}
+              {editingProject && !sameLogin(editingProject.sftp, connection) && (
+                <p className="text-ios-secondary">
+                  连接信息已更改，请重新填写凭证。保存后会停止原连接和待同步任务，请重新连接。
+                </p>
+              )}
               <div>
                 <label className="block text-ios-secondary font-medium mb-1">项目名称</label>
                 <input
@@ -274,35 +334,38 @@ export const ProjectModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-ios-secondary font-medium mb-1">远程 SFTP 目标目录</label>
+                <label className="block text-ios-secondary font-medium mb-1">远程目标目录</label>
                 <div className="flex gap-2">
                   <input
                     value={remotePath}
-                    onChange={(e) => setRemotePath(e.target.value)}
-                    placeholder="例如：/var/www/my-project"
+                    onChange={(e) => {
+                      setRemotePath(e.target.value)
+                      setTestResult(null)
+                    }}
+                    placeholder={isFtp ? '例如：/public_html' : '例如：/var/www/my-project'}
                     className={`${inputCls} flex-1 font-mono`}
                   />
                   <button
                     type="button"
                     onClick={handleOpenRemotePicker}
                     className="px-3.5 py-2 rounded-xl bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 shrink-0 transition"
-                    title="连接 SFTP 加载服务器目录并点击指定"
+                    title="连接服务器并选择远程目录"
                   >
                     <FolderSearch className="w-3.5 h-3.5" />
                     浏览远程
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-ios-tertiary">
-                  填好下方 SFTP 连接信息后，可点击「浏览远程」直接从服务器目录树点选指定
+                  填好下方连接信息后，可点击「浏览远程」选择服务器目录
                 </p>
               </div>
             </div>
           </section>
 
-          {/* Group 2: SFTP connection */}
+          {/* Group 2: Server connection */}
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
-              SFTP 连接（系统钥匙串 / DPAPI 本地加密保存）
+              {protocol.toUpperCase()} 连接（系统钥匙串 / DPAPI 本地加密保存）
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3.5 shadow-ios-card">
               <div className="grid grid-cols-12 gap-3">
@@ -319,6 +382,9 @@ export const ProjectModal: React.FC = () => {
                   <label className="block text-ios-secondary font-medium mb-1">端口</label>
                   <input
                     type="number"
+                    min={1}
+                    max={65535}
+                    placeholder={String(defaultPort(protocol))}
                     value={port}
                     onChange={(e) => setPort(e.target.value)}
                     className={`${inputCls} font-mono`}
@@ -329,37 +395,32 @@ export const ProjectModal: React.FC = () => {
                   <input
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="root / ubuntu"
+                    placeholder={isFtp ? 'FTP 用户名' : 'root / ubuntu'}
                     className={`${inputCls} font-mono`}
                   />
                 </div>
               </div>
 
-              {/* iOS Segmented Auth Switcher */}
-              <div className="inline-flex p-0.5 rounded-xl bg-ios-fill">
-                <button
-                  type="button"
-                  onClick={() => setAuthType('password')}
-                  className={`px-4 py-1.5 rounded-[10px] text-xs font-medium transition ${
-                    authType === 'password'
-                      ? 'bg-ios-card text-ios-label shadow-ios-pill'
-                      : 'text-ios-secondary'
-                  }`}
-                >
-                  密码认证
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthType('privateKey')}
-                  className={`px-4 py-1.5 rounded-[10px] text-xs font-medium transition ${
-                    authType === 'privateKey'
-                      ? 'bg-ios-card text-ios-label shadow-ios-pill'
-                      : 'text-ios-secondary'
-                  }`}
-                >
-                  SSH 私钥认证
-                </button>
-              </div>
+              {!isFtp && (
+                <div className="inline-flex p-0.5 rounded-xl bg-ios-fill">
+                  {(['password', 'privateKey'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={authType === mode}
+                      onClick={() => {
+                        if (authType !== mode) setSecret('')
+                        setAuthType(mode)
+                      }}
+                      className={`px-4 py-1.5 rounded-[10px] text-xs font-medium transition ${
+                        authType === mode ? 'bg-ios-card text-ios-label shadow-ios-pill' : 'text-ios-secondary'
+                      }`}
+                    >
+                      {mode === 'password' ? '密码认证' : 'SSH 私钥认证'}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {authType === 'privateKey' && (
                 <div>
@@ -392,10 +453,10 @@ export const ProjectModal: React.FC = () => {
                   value={secret}
                   onChange={(e) => setSecret(e.target.value)}
                   placeholder={
-                    editingProject?.sftp.hasSecret
+                    connection.hasSecret
                       ? '已加密保存，留空则沿用原凭证'
                       : authType === 'password'
-                        ? '输入 SFTP 密码'
+                        ? `输入 ${protocol.toUpperCase()} 密码`
                         : '无口令可留空'
                   }
                   className={inputCls}
@@ -438,7 +499,7 @@ export const ProjectModal: React.FC = () => {
                 )}
               </div>
 
-              {trustedFingerprint && (
+              {!isFtp && trustedFingerprint && (
                 <div className="pt-2 border-t border-ios-border flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 min-w-0 text-ios-secondary">
                     <Fingerprint className="w-3.5 h-3.5 text-ios-green shrink-0" />
@@ -490,7 +551,9 @@ export const ProjectModal: React.FC = () => {
                     type="number"
                     min={1}
                     max={10}
-                    value={concurrency}
+                    value={isFtp ? '1' : concurrency}
+                    disabled={isFtp}
+                    title={isFtp ? '同一个 FTP 连接按顺序传输文件' : undefined}
                     onChange={(e) => setConcurrency(e.target.value)}
                     className={`${inputCls} font-mono`}
                   />
@@ -599,15 +662,7 @@ export const ProjectModal: React.FC = () => {
       <RemoteDirPickerModal
         open={remotePickerOpen}
         projectId={editingProject?.id}
-        sftp={{
-          host: host.trim(),
-          port: Number(port) || 22,
-          username: username.trim(),
-          authType,
-          secret: secret || undefined,
-          hasSecret: editingProject?.sftp.hasSecret,
-          privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
-        }}
+        sftp={connection}
         initialPath={remotePath.trim() || '/'}
         onClose={() => setRemotePickerOpen(false)}
         onSelect={(picked) => {

@@ -34,6 +34,7 @@ export class UploadQueue extends EventEmitter {
   private autoRetryDelays: number[]
   private tasks = new Map<string, InternalTask>()
   private activeCount = 0
+  private cancelled = false
   private paused = false
   private burstPaused = false
   private burstTimestamps: number[] = []
@@ -142,6 +143,7 @@ export class UploadQueue extends EventEmitter {
     action: 'upload' | 'delete',
     options?: { force?: boolean; bypassBurstCheck?: boolean }
   ): void {
+    if (this.cancelled) return
     const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
     if (!cleanRel) return
 
@@ -235,6 +237,15 @@ export class UploadQueue extends EventEmitter {
       }
     }
     this.emitUpdate()
+  }
+
+  public cancelAll(): void {
+    this.cancelled = true
+    this.dispose()
+    this.tasks.clear()
+    this.fileBadges.clear()
+    this.emitUpdate()
+    this.removeAllListeners()
   }
 
   public dispose(): void {
@@ -332,6 +343,7 @@ export class UploadQueue extends EventEmitter {
         }
 
         const hash = await this.computeFileHash(localFullPath)
+        if (this.cancelled) return
         if (!task.force && this.lastUploadedHashes.get(task.relPath) === hash) {
           this.tasks.delete(task.relPath)
           this.fileBadges.set(task.relPath, 'synced')
@@ -382,6 +394,7 @@ export class UploadQueue extends EventEmitter {
         this.emit('remote-changed', { projectId: this.project.id, relPath: task.relPath })
       }
     } catch (err) {
+      if (this.cancelled) return
       const errMsg = err instanceof Error ? err.message : String(err)
       const actionLabel = task.action === 'upload' ? '上传' : '删除'
       const maxAutoRetries = this.autoRetryDelays.length

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./resources/icon.png" alt="SFTP Auto-Sync Logo" width="88" height="88" />
-  <h1>SFTP Auto-Sync｜SFTP 自动同步与远程开发工具</h1>
-  <p><strong>面向 AI 辅助开发的跨平台（Windows / macOS）SFTP 实时自动同步、Sublime 代码编辑、Git 管理与 SSH 终端一体化桌面工具</strong></p>
+  <h1>SFTP Auto-Sync｜SFTP / FTP 自动同步与远程开发工具</h1>
+  <p><strong>面向 AI 辅助开发的跨平台（Windows / macOS）SFTP / FTP 实时自动同步、Sublime 代码编辑、Git 管理与 SSH 终端一体化桌面工具</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6?style=flat-square" alt="Windows | macOS" />
@@ -32,10 +32,10 @@
 
 | 安装包类型 | 文件名格式 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 安装版（推荐）** | `SFTP Auto-Sync-Setup-<版本>-x64.exe` | 标准 NSIS 安装向导，支持桌面快捷方式、**开机自启**以及**应用内检测新版本一键自动下载更新** |
-| **Windows 绿色便携版** | `SFTP Auto-Sync-Portable-<版本>-x64.exe` | 免安装双击即用，适合 U 盘或临时环境使用 |
-| **macOS Apple Silicon** | `SFTP Auto-Sync-<版本>-mac-arm64.dmg` | 适用于 M1/M2/M3/M4 芯片 Mac，打开后拖入「应用程序」即可 |
-| **macOS Intel** | `SFTP Auto-Sync-<版本>-mac-x64.dmg` | 适用于 Intel 处理器 Mac |
+| **Windows 安装版（推荐）** | `SFTP-Auto-Sync-Setup-<版本>-x64.exe` | 标准 NSIS 安装向导，支持桌面快捷方式、**开机自启**以及**应用内检测新版本一键自动下载更新** |
+| **Windows 绿色便携版** | `SFTP-Auto-Sync-Portable-<版本>-x64.exe` | 免安装双击即用，适合 U 盘或临时环境使用 |
+| **macOS Apple Silicon** | `SFTP-Auto-Sync-<版本>-mac-arm64.dmg` | 适用于 Apple 芯片 Mac，打开后拖入「应用程序」即可 |
+| **macOS Intel** | `SFTP-Auto-Sync-<版本>-mac-x64.dmg` | 适用于 Intel 处理器 Mac |
 
 > 提示：
 > - **Windows**：若 SmartScreen 首次运行未签名安装包时弹出提示，点击「更多信息 → 仍要运行」即可。
@@ -61,7 +61,7 @@
 ![Markdown 实时分屏预览](./docs/screenshots/editor-markdown.png)
 
 ### 4. Git 变更与提交历史高亮 Diff（深色主题）
-支持查看工作区/暂存区以及任意**历史提交中每个改动文件**的语法高亮双栏 Diff，并可一键将变更或单次提交文件推送到 SFTP。
+支持查看工作区/暂存区以及任意**历史提交中每个改动文件**的语法高亮双栏 Diff，并可一键将变更或单次提交文件推送到远程服务器。
 
 ![Git 提交历史与高亮 Diff](./docs/screenshots/git-diff.png)
 
@@ -71,6 +71,14 @@
 ![内置交互式 SSH 终端](./docs/screenshots/ssh-terminal.png)
 
 ---
+
+## 连接 FTP 服务器
+
+1. 新建或编辑项目，在「传输协议」中选择 **FTP**。默认协议为 SFTP，旧项目和旧备份也按 SFTP 读取。
+2. 填写服务器地址、端口（默认 21）、用户名和密码。选择本地目录，点击「测试连接」和「浏览远程」，确认目标目录。
+3. 保存后点击「立即连接 FTP」。启用监听后，本地更改会按顺序上传。普通 FTP 使用被动模式，需要服务器开放被动数据端口。
+
+普通 FTP 会明文传输账号、密码和文件，请仅在可信网络使用。FTP 项目不需要 SSH，不支持 SSH 终端、私钥认证或 FTPS。更换协议或账号后需重新输入凭证并连接，旧连接的待同步任务不会转移。
 
 ## 核心功能
 
@@ -84,14 +92,14 @@
   - 左侧展示完整项目文件层级树，右键支持新建文件/文件夹、重命名、删除、复制路径、对比远程、立即上传与加入忽略规则；
   - 右侧多标签编辑支持主流编程语言语法高亮、代码折叠与查找替换，图片文件可直接预览；
   - 打开 Markdown 文档自动开启实时分屏预览、目录大纲、截图粘贴自动保存与自定义图片重命名模板。
-- **Git 版本管理 & SFTP 智能护盾**：
+- **Git 版本管理与同步保护**：
   - 支持分支切换/新建、`Fetch / Pull / Push`、暂存/提交/放弃修改以及提交历史文件级高亮 Diff；
-  - 切分支与 `Git Pull` 前自动暂停 SFTP 队列防止误刷服务器，支持一键上传全部 Git 变更或单次提交文件。
-- **内置交互式 SSH 终端**：
+  - 切分支与 `Git Pull` 前自动暂停上传队列防止误刷服务器，支持一键上传全部 Git 变更或单次提交文件。
+- **内置交互式 SSH 终端（仅 SFTP 项目）**：
   - 基于 `xterm.js` + `ssh2` 的完整 PTY 远程终端，支持 ANSI 色彩、自动 `cd` 至项目远程目录、快捷命令、字号缩放与跨视图后台保活。
 - **项目配置导入 / 导出（跨机迁移 & 团队协作）**：
   - 支持**脱敏配置导出**（不含密码，可选隐藏本地路径）与**口令加密完整备份**（`scrypt + AES-256-GCM` 含密码导出，导入自动转为本机系统安全加密）；
-  - 支持附带导出/恢复应用偏好设置，导入预览提供冲突解决（跳过 / 保留两者 / 覆盖保密码）与跨机本地目录一键修正。
+  - 支持附带导出/恢复应用偏好设置，导入预览提供冲突解决（跳过 / 保留两者 / 覆盖）与跨机本地目录一键修正。覆盖时仅为相同协议、主机、端口、账号和认证方式保留原凭证。
 - **开机自启、托盘驻留与多维安全防护**：
   - 支持系统开机自动启动（可静默最小化到托盘）+ 按项目配置「启动时自动连接并监听」；
   - 凭证采用系统安全存储（Windows DPAPI / macOS Keychain，`safeStorage`）加密保存；启用 **Electron Chromium 沙箱** 与外部导航拦截；内置 **SSH 主机指纹首次信任校验（TOFU 防中间人攻击）** 及本地/远程路径穿越拦截；
@@ -124,7 +132,9 @@ npm.cmd install
 # 2. 启动桌面端开发模式
 npm.cmd run dev
 
-# 3. 运行单元测试与本地 SFTP / SSH / Git 端到端集成测试
+# 3. 运行单元测试与本地集成测试
+# 可选：在 Python 环境中安装 pyftpdlib 后，npm test 会同时启动本地 FTP 服务进行传输测试。
+# 可用 FTP_TEST_PYTHON 环境变量指定 Python 解释器。
 npm.cmd test
 
 # 4. TypeScript 类型检查

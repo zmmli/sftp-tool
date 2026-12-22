@@ -14,7 +14,7 @@ import {
   Server,
   X
 } from 'lucide-react'
-import type { RemoteBrowseEntry, SftpConnectionConfig } from '@shared/types'
+import { protocolLabel, type RemoteBrowseEntry, type SftpConnectionConfig } from '@shared/types'
 
 interface RemoteDirPickerModalProps {
   open: boolean
@@ -147,7 +147,7 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-[14px] font-semibold text-ios-label truncate">
-                浏览并指定远程 SFTP 目录
+                浏览并指定远程 {protocolLabel(sftp)} 目录
               </h3>
               <div className="text-[11px] font-mono text-ios-tertiary truncate">
                 {sftp.username}@{sftp.host}:{sftp.port || 22}
@@ -322,7 +322,7 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
           {loading ? (
             <div className="h-full flex flex-col items-center justify-center gap-2.5 text-xs text-ios-secondary">
               <Loader2 className="w-6 h-6 animate-spin text-ios-blue" />
-              <span>正在连接 SFTP 并加载目录列表...</span>
+              <span>正在连接 {protocolLabel(sftp)} 并加载目录列表...</span>
             </div>
           ) : error ? (
             <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-3">

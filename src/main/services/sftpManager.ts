@@ -4,6 +4,8 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import SftpClient from 'ssh2-sftp-client'
+import { defaultPort, protocolLabel, sameLogin } from '../../shared/types'
+import { FtpClient } from './ftpClient'
 import type {
   ConnectionState,
   FileTreeNode,
@@ -17,9 +19,15 @@ import type { HostKeyStore } from './hostKeyStore'
 import type { IgnoreEngine } from './ignoreEngine'
 import { joinRemotePath, normalizeRemotePath, remoteDirname, resolveLocalPath } from './pathUtils'
 
+type TransferClient = SftpClient | FtpClient
+
+function createClient(config: SftpConnectionConfig): TransferClient {
+  return config.protocol === 'ftp' ? new FtpClient() : new SftpClient()
+}
+
 interface SessionEntry {
   project: ProjectConfig
-  client: SftpClient
+  client: TransferClient
   state: ConnectionState
   error?: string
   connectPromise?: Promise<void>
@@ -40,7 +48,7 @@ export interface RemoteFileReadResult {
 
 interface BrowseSessionEntry {
   fingerprint: string
-  client: SftpClient
+  client: TransferClient
   homePath: string
   idleTimer?: NodeJS.Timeout
 }
@@ -56,11 +64,24 @@ export class SftpManager extends EventEmitter {
   }
 
   private enrichConnectError(sftp: SftpConnectionConfig, err: unknown): Error {
-    const mismatch = this.hostKeys?.consumeMismatchMessage(sftp.host, sftp.port || 22)
+    const mismatch = sftp.protocol !== 'ftp' && this.hostKeys?.consumeMismatchMessage(sftp.host, sftp.port || 22)
     if (mismatch) {
       return new Error(mismatch)
     }
     return err instanceof Error ? err : new Error(String(err))
+  }
+
+  private async openClient(client: TransferClient, config: SftpConnectionConfig): Promise<void> {
+    try {
+      if (client instanceof FtpClient) {
+        await client.connect(config)
+      } else {
+        await client.connect(this.buildConnectOptions(config))
+      }
+    } catch (err) {
+      await client.end().catch(() => undefined)
+      throw this.enrichConnectError(config, err)
+    }
   }
 
   private buildConnectOptions(sftp: SftpConnectionConfig): Record<string, unknown> {
@@ -119,13 +140,11 @@ export class SftpManager extends EventEmitter {
     sftp: SftpConnectionConfig,
     remotePath: string
   ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
-    const client = new SftpClient()
+    const client = createClient(sftp)
     try {
-      const opts = this.buildConnectOptions(sftp)
-      await client.connect(opts)
+      await this.openClient(client, sftp)
       const normRemote = normalizeRemotePath(remotePath)
       const exists = await client.exists(normRemote)
-      await client.end()
       if (!exists) {
         return {
           ok: true,
@@ -140,31 +159,29 @@ export class SftpManager extends EventEmitter {
           message: `远程路径 ${normRemote} 已存在但不是目录。`
         }
       }
+      // Verify passive data connections as well as the FTP control channel.
+      if (client instanceof FtpClient) await client.list(normRemote)
       return {
         ok: true,
         remoteExists: true,
         message: `连接成功，远程目录 ${normRemote} 可正常访问。`
       }
     } catch (err) {
-      try {
-        await client.end()
-      } catch {
-        // ignore cleanup error
-      }
-      const enriched = this.enrichConnectError(sftp, err)
-      return {
-        ok: false,
-        message: enriched.message
-      }
+      return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+      await client.end().catch(() => undefined)
     }
   }
 
   public async connect(project: ProjectConfig): Promise<void> {
     let session = this.sessions.get(project.id)
+    const oldClient = session?.client
     if (session) {
-      session.project = project
+      if (!sameLogin(session.project.sftp, project.sftp)) throw new Error('项目连接已更改，请重新连接')
       if (session.state === 'connected') return
       if (session.connectPromise) return session.connectPromise
+      session.project = project
+      session.client = createClient(project.sftp)
       if (session.reconnectTimer) {
         clearTimeout(session.reconnectTimer)
         session.reconnectTimer = undefined
@@ -172,7 +189,7 @@ export class SftpManager extends EventEmitter {
     } else {
       session = {
         project,
-        client: new SftpClient(),
+        client: createClient(project.sftp),
         state: 'disconnected',
         reconnectAttempt: 0,
         intentionalDisconnect: false,
@@ -184,24 +201,21 @@ export class SftpManager extends EventEmitter {
 
     session.intentionalDisconnect = false
     const currentSession = session
+    const client = currentSession.client
 
     currentSession.connectPromise = (async () => {
       this.setState(project.id, currentSession.reconnectAttempt > 0 ? 'reconnecting' : 'connecting')
       try {
-        // Clean up any stale client before connecting
-        try {
-          await currentSession.client.end()
-        } catch {
-          // ignore
-        }
-
-        const client = new SftpClient()
-        currentSession.client = client
+        if (oldClient) await oldClient.end().catch(() => undefined)
+        if (currentSession.intentionalDisconnect) throw new Error('连接已取消')
         currentSession.ensuredDirs.clear()
         currentSession.mkdirInFlight.clear()
 
-        const opts = this.buildConnectOptions(project.sftp)
-        await client.connect(opts)
+        await this.openClient(client, project.sftp)
+        if (currentSession.intentionalDisconnect) {
+          await client.end()
+          throw new Error('连接已取消')
+        }
 
         const handleUnexpectedDrop = (reason: string): void => {
           if (currentSession.intentionalDisconnect) return
@@ -218,9 +232,10 @@ export class SftpManager extends EventEmitter {
         this.setState(project.id, 'connected')
         this.emit('reconnected', { projectId: project.id })
       } catch (err) {
-        const enriched = this.enrichConnectError(project.sftp, err)
-        this.setState(project.id, 'error', enriched.message)
-        throw enriched
+        if (!currentSession.intentionalDisconnect) {
+          this.setState(project.id, 'error', err instanceof Error ? err.message : String(err))
+        }
+        throw err
       } finally {
         currentSession.connectPromise = undefined
       }
@@ -249,8 +264,9 @@ export class SftpManager extends EventEmitter {
       try {
         await this.connect(session.project)
       } catch (err) {
+        if (session.intentionalDisconnect) return
         const errMsg = err instanceof Error ? err.message : String(err)
-        if (session.reconnectAttempt < 8 && !session.intentionalDisconnect) {
+        if (session.reconnectAttempt < 8) {
           this.scheduleReconnect(projectId, errMsg)
         } else {
           this.setState(projectId, 'error', `重连失败: ${errMsg}`)
@@ -268,6 +284,8 @@ export class SftpManager extends EventEmitter {
       clearTimeout(session.reconnectTimer)
       session.reconnectTimer = undefined
     }
+    this.sessions.delete(projectId)
+    this.setState(projectId, 'disconnected')
     try {
       await session.client.end()
     } catch {
@@ -275,7 +293,6 @@ export class SftpManager extends EventEmitter {
     }
     session.ensuredDirs.clear()
     session.mkdirInFlight.clear()
-    this.setState(projectId, 'disconnected')
   }
 
   public async disconnectAll(): Promise<void> {
@@ -289,8 +306,9 @@ export class SftpManager extends EventEmitter {
       ? crypto.createHash('sha256').update(sftp.secret).digest('hex').slice(0, 16)
       : ''
     return [
+      sftp.protocol ?? 'sftp',
       sftp.host.trim(),
-      String(sftp.port || 22),
+      String(sftp.port || defaultPort(sftp.protocol)),
       sftp.username.trim(),
       sftp.authType,
       sftp.privateKeyPath ?? '',
@@ -326,13 +344,8 @@ export class SftpManager extends EventEmitter {
 
     await this.closeBrowseSession()
 
-    const client = new SftpClient()
-    const opts = this.buildConnectOptions(sftp)
-    try {
-      await client.connect(opts)
-    } catch (err) {
-      throw this.enrichConnectError(sftp, err)
-    }
+    const client = createClient(sftp)
+    await this.openClient(client, sftp)
 
     let homePath = '/'
     try {
@@ -353,16 +366,12 @@ export class SftpManager extends EventEmitter {
       }, 60000)
     }
 
-    client.on('end', () => {
-      if (this.browseSession === entry) {
-        this.browseSession = null
-      }
-    })
-    client.on('close', () => {
-      if (this.browseSession === entry) {
-        this.browseSession = null
-      }
-    })
+    const close = () => {
+      clearTimeout(entry.idleTimer)
+      if (this.browseSession === entry) this.browseSession = null
+    }
+    client.on('end', close)
+    client.on('close', close)
 
     this.browseSession = entry
     return entry
@@ -429,6 +438,8 @@ export class SftpManager extends EventEmitter {
       const exists = await session.client.exists(norm)
       if (!exists) {
         await session.client.mkdir(norm, true)
+      } else if (exists !== 'd') {
+        throw new Error('同名文件已存在，无法创建目录')
       }
       return norm
     }
@@ -447,14 +458,19 @@ export class SftpManager extends EventEmitter {
     }
     const ready = this.sessions.get(project.id)
     if (!ready || ready.state !== 'connected') {
-      throw new Error('SFTP 未连接')
+      throw new Error(`${protocolLabel(project.sftp)} 未连接`)
     }
+    if (!sameLogin(ready.project.sftp, project.sftp)) throw new Error('项目连接已更改，请重新连接')
     ready.project = project
     return ready
   }
 
   public async ensureRemoteDir(project: ProjectConfig, remoteDir: string): Promise<void> {
     const session = await this.getConnectedClient(project)
+    await this.ensureSessionDir(session, remoteDir)
+  }
+
+  private async ensureSessionDir(session: SessionEntry, remoteDir: string): Promise<void> {
     const norm = normalizeRemotePath(remoteDir)
     if (norm === '/' || session.ensuredDirs.has(norm)) return
 
@@ -469,6 +485,8 @@ export class SftpManager extends EventEmitter {
         const exists = await session.client.exists(norm)
         if (!exists) {
           await session.client.mkdir(norm, true)
+        } else if (exists !== 'd') {
+          throw new Error(`目标路径不是目录：${norm}`)
         }
         session.ensuredDirs.add(norm)
       } finally {
@@ -491,7 +509,7 @@ export class SftpManager extends EventEmitter {
     const parentDir = remoteDirname(remoteFullPath)
 
     const stat = await fsp.stat(localFullPath)
-    await this.ensureRemoteDir(project, parentDir)
+    await this.ensureSessionDir(session, parentDir)
     await session.client.fastPut(localFullPath, remoteFullPath)
 
     return {
@@ -528,12 +546,15 @@ export class SftpManager extends EventEmitter {
   ): Promise<boolean> {
     const session = await this.getConnectedClient(project)
     const remoteFullPath = joinRemotePath(project.remotePath, relPath)
+    if (remoteFullPath === normalizeRemotePath(project.remotePath)) {
+      throw new Error('不能删除项目的远程根目录')
+    }
     const exists = await session.client.exists(remoteFullPath)
     if (!exists) return false
 
     if (exists === 'd' || isDirectory) {
       await session.client.rmdir(remoteFullPath, true)
-      session.ensuredDirs.delete(remoteFullPath)
+      session.ensuredDirs.clear()
     } else {
       await session.client.delete(remoteFullPath, true)
     }
@@ -597,26 +618,33 @@ export class SftpManager extends EventEmitter {
   ): Promise<RemoteFileReadResult> {
     const session = await this.getConnectedClient(project)
     const remoteFullPath = joinRemotePath(project.remotePath, relPath)
-    const exists = await session.client.exists(remoteFullPath)
-    if (!exists || exists === 'd') {
-      return { exists: false, tooLarge: false }
+    const { client } = session
+    if (!(client instanceof FtpClient)) {
+      const exists = await client.exists(remoteFullPath)
+      if (!exists || exists === 'd') return { exists: false, tooLarge: false }
     }
-    const stat = await session.client.stat(remoteFullPath)
+    const stat = await client.stat(remoteFullPath)
+    if (!stat) return { exists: false, tooLarge: false }
+    const mtimeMs = !stat.modifyTime && client instanceof FtpClient
+      ? await client.lastModified(remoteFullPath)
+      : stat.modifyTime
     if (stat.size > maxBytes) {
       return {
         exists: true,
         tooLarge: true,
         size: stat.size,
-        mtimeMs: stat.modifyTime
+        mtimeMs
       }
     }
-    const content = await session.client.get(remoteFullPath)
+    const content = client instanceof FtpClient
+      ? await client.readBuffer(remoteFullPath, maxBytes)
+      : await client.get(remoteFullPath)
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content))
     return {
       exists: true,
       tooLarge: false,
       size: stat.size,
-      mtimeMs: stat.modifyTime,
+      mtimeMs,
       buffer
     }
   }
@@ -651,7 +679,8 @@ export class SftpManager extends EventEmitter {
             })
           }
         }
-      } catch {
+      } catch (err) {
+        if (session.client instanceof FtpClient) throw err
         // treat missing or unreadable remote dir as empty
       }
       remoteDirCache.set(relDir, map)
@@ -673,6 +702,13 @@ export class SftpManager extends EventEmitter {
         } else if (entry.isFile()) {
           const localStat = await fsp.stat(absPath)
           const remoteInfo = remoteEntries.get(entry.name)
+          if (
+            remoteInfo && !remoteInfo.isDir && !remoteInfo.modifyTime &&
+            remoteInfo.size === localStat.size && session.client instanceof FtpClient
+          ) {
+            const remotePath = joinRemotePath(project.remotePath, relPath)
+            remoteInfo.modifyTime = await session.client.lastModified(remotePath)
+          }
           if (!remoteInfo || remoteInfo.isDir) {
             diffItems.push({
               relPath,
