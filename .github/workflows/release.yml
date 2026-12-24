@@ -67,7 +67,7 @@ jobs:
   build-macos:
     needs: prepare-release
     if: always() && !cancelled() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
