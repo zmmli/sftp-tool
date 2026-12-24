@@ -14,8 +14,13 @@ import type {
   GitCommitFile,
   GitCommitSummary,
   GitDiffResult,
+  GitRemoteInfo,
+  GitResetMode,
   GitSafeOpResult,
+  GitStashItem,
   GitStatusResult,
+  GitTagInfo,
+  GitUserConfig,
   ImportApplyRequest,
   ImportApplyResult,
   ImportPreviewResult,
@@ -1058,21 +1063,36 @@ export class SyncOrchestrator extends EventEmitter {
     return out
   }
 
-  public async gitPush(projectId: string): Promise<string> {
+  public async gitPush(
+    projectId: string,
+    options?: { forceWithLease?: boolean; tags?: boolean }
+  ): Promise<string> {
     const project = this.requireProjectWithSecret(projectId)
-    const out = await this.git.push(project.localPath)
-    this.pushLog(projectId, { direction: 'system', level: 'success', message: 'Git Push 推送成功' })
-    return out
-  }
-
-  public async gitPull(projectId: string): Promise<GitSafeOpResult> {
-    const project = this.requireProjectWithSecret(projectId)
-    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'Git Pull')
-    const output = await this.git.pull(project.localPath)
+    const out = await this.git.push(project.localPath, options)
     this.pushLog(projectId, {
       direction: 'system',
       level: 'success',
-      message: `Git Pull 完成`
+      message: options?.tags
+        ? 'Git 标签已推送到远程仓库'
+        : options?.forceWithLease
+          ? 'Git Push (--force-with-lease) 推送成功'
+          : 'Git Push 推送成功'
+    })
+    return out
+  }
+
+  public async gitPull(
+    projectId: string,
+    options?: { rebase?: boolean }
+  ): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const opName = options?.rebase ? 'Git Pull --rebase' : 'Git Pull'
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, opName)
+    const output = await this.git.pull(project.localPath, options)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `${opName} 完成`
     })
     this.emit('local-changed', { projectId })
     return {
@@ -1080,8 +1100,8 @@ export class SyncOrchestrator extends EventEmitter {
       output,
       sftpAutoPaused,
       message: sftpAutoPaused
-        ? 'Git Pull 完成（自动上传已暂停，可一键恢复监听或同步差异）'
-        : 'Git Pull 完成'
+        ? `${opName} 完成（自动上传已暂停，可一键恢复监听或同步差异）`
+        : `${opName} 完成`
     }
   }
 
@@ -1121,9 +1141,280 @@ export class SyncOrchestrator extends EventEmitter {
     return out
   }
 
-  public async gitLog(projectId: string, limit = 50): Promise<GitCommitSummary[]> {
+  public async gitMergeBranch(projectId: string, branchName: string): Promise<GitSafeOpResult> {
     const project = this.requireProjectWithSecret(projectId)
-    return this.git.getLog(project.localPath, limit)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `合并分支 ${branchName}`)
+    const output = await this.git.mergeBranch(project.localPath, branchName)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `Git 已将分支 ${branchName} 合并到当前分支`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? `已合并分支 ${branchName}（自动上传已暂停以防误刷）`
+        : `已合并分支 ${branchName}`
+    }
+  }
+
+  public async gitAbortMerge(projectId: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.abortMerge(project.localPath)
+    this.pushLog(projectId, { direction: 'system', level: 'warn', message: 'Git 已中止当前合并' })
+    this.emit('local-changed', { projectId })
+    return out
+  }
+
+  public async gitDeleteBranch(
+    projectId: string,
+    branchName: string,
+    force = false
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.deleteBranch(project.localPath, branchName, force)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'warn',
+      message: `Git 已删除分支 ${branchName}`
+    })
+    return out
+  }
+
+  public async gitListStashes(projectId: string): Promise<GitStashItem[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.listStashes(project.localPath)
+  }
+
+  public async gitPushStash(
+    projectId: string,
+    message?: string,
+    includeUntracked = true
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.pushStash(project.localPath, message, includeUntracked)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git 已储藏工作区改动${message ? `: ${message}` : ''}`
+    })
+    this.emit('local-changed', { projectId })
+    return out
+  }
+
+  public async gitApplyStash(projectId: string, ref: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `应用储藏 ${ref}`)
+    const output = await this.git.applyStash(project.localPath, ref)
+    this.pushLog(projectId, { direction: 'system', level: 'success', message: `Git 已应用储藏 ${ref}` })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused ? `已应用储藏 ${ref}（自动上传已暂停）` : `已应用储藏 ${ref}`
+    }
+  }
+
+  public async gitPopStash(projectId: string, ref: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `弹出储藏 ${ref}`)
+    const output = await this.git.popStash(project.localPath, ref)
+    this.pushLog(projectId, { direction: 'system', level: 'success', message: `Git 已弹出储藏 ${ref}` })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused ? `已弹出储藏 ${ref}（自动上传已暂停）` : `已弹出储藏 ${ref}`
+    }
+  }
+
+  public async gitDropStash(projectId: string, ref: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.dropStash(project.localPath, ref)
+    this.pushLog(projectId, { direction: 'system', level: 'warn', message: `Git 已删除储藏 ${ref}` })
+    return out
+  }
+
+  public async gitStashFiles(projectId: string, ref: string): Promise<GitCommitFile[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getStashFiles(project.localPath, ref)
+  }
+
+  public async gitRevertCommit(projectId: string, commitHash: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `撤销提交 ${commitHash.slice(0, 7)}`)
+    const output = await this.git.revertCommit(project.localPath, commitHash)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git 已撤销提交 ${commitHash.slice(0, 7)}`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? `已撤销提交 ${commitHash.slice(0, 7)}（自动上传已暂停）`
+        : `已撤销提交 ${commitHash.slice(0, 7)}`
+    }
+  }
+
+  public async gitResetToCommit(
+    projectId: string,
+    commitHash: string,
+    mode: GitResetMode
+  ): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(
+      projectId,
+      `Reset (${mode}) 到 ${commitHash.slice(0, 7)}`
+    )
+    const output = await this.git.resetToCommit(project.localPath, commitHash, mode)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'warn',
+      message: `Git 已回退 (${mode}) 到 ${commitHash.slice(0, 7)}`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? `已回退 (${mode}) 到 ${commitHash.slice(0, 7)}（自动上传已暂停以防误刷）`
+        : `已回退 (${mode}) 到 ${commitHash.slice(0, 7)}`
+    }
+  }
+
+  public async gitCherryPick(projectId: string, commitHash: string): Promise<GitSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, `Cherry-pick ${commitHash.slice(0, 7)}`)
+    const output = await this.git.cherryPick(project.localPath, commitHash)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `Git Cherry-pick ${commitHash.slice(0, 7)} 成功`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? `已应用提交 ${commitHash.slice(0, 7)}（自动上传已暂停）`
+        : `已应用提交 ${commitHash.slice(0, 7)}`
+    }
+  }
+
+  public async gitListTags(projectId: string): Promise<GitTagInfo[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.listTags(project.localPath)
+  }
+
+  public async gitCreateTag(
+    projectId: string,
+    tagName: string,
+    commitHash?: string,
+    message?: string
+  ): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.createTag(project.localPath, tagName, commitHash, message)
+    this.pushLog(projectId, { direction: 'system', level: 'success', message: `Git 已创建标签 ${tagName}` })
+    return out
+  }
+
+  public async gitDeleteTag(projectId: string, tagName: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.deleteTag(project.localPath, tagName)
+    this.pushLog(projectId, { direction: 'system', level: 'warn', message: `Git 已删除标签 ${tagName}` })
+    return out
+  }
+
+  public async gitPushTag(projectId: string, tagName?: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.pushTag(project.localPath, tagName)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: tagName ? `Git 已推送标签 ${tagName}` : 'Git 已推送全部标签'
+    })
+    return out
+  }
+
+  public async gitListRemotes(projectId: string): Promise<GitRemoteInfo[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.listRemotes(project.localPath)
+  }
+
+  public async gitAddRemote(projectId: string, name: string, url: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.addRemote(project.localPath, name, url)
+    this.pushLog(projectId, { direction: 'system', level: 'info', message: `Git 已添加远程 ${name} (${url})` })
+    return out
+  }
+
+  public async gitSetRemoteUrl(projectId: string, name: string, url: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.setRemoteUrl(project.localPath, name, url)
+    this.pushLog(projectId, { direction: 'system', level: 'info', message: `Git 已更新远程 ${name} 地址` })
+    return out
+  }
+
+  public async gitRemoveRemote(projectId: string, name: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.git.removeRemote(project.localPath, name)
+    this.pushLog(projectId, { direction: 'system', level: 'warn', message: `Git 已移除远程 ${name}` })
+    return out
+  }
+
+  public async gitGetUserConfig(projectId: string): Promise<GitUserConfig> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getUserConfig(project.localPath)
+  }
+
+  public async gitSetUserConfig(
+    projectId: string,
+    name: string,
+    email: string,
+    scope: 'local' | 'global' = 'local'
+  ): Promise<GitUserConfig> {
+    const project = this.requireProjectWithSecret(projectId)
+    const cfg = await this.git.setUserConfig(project.localPath, name, email, scope)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git 已更新提交者配置 (${scope})`
+    })
+    return cfg
+  }
+
+  public async gitAddToGitignore(projectId: string, pattern: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const added = await this.git.addToGitignore(project.localPath, pattern)
+    const rt = this.runtimes.get(projectId)
+    if (rt) rt.ignoreEngine.reload()
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `已将 ${added} 添加到 .gitignore`
+    })
+    this.emit('local-changed', { projectId })
+    return added
+  }
+
+  public async gitLog(
+    projectId: string,
+    limit = 50,
+    options?: { skip?: number; search?: string }
+  ): Promise<GitCommitSummary[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.git.getLog(project.localPath, limit, options)
   }
 
   public async gitCommitFiles(projectId: string, commitHash: string): Promise<GitCommitFile[]> {

@@ -3,6 +3,7 @@ import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import type {
   AppSettings,
   CopyMarkdownImageRequest,
+  GitResetMode,
   ImportApplyRequest,
   ProjectExportRequest,
   ProjectInput,
@@ -270,8 +271,14 @@ export function registerIpcHandlers(
       orchestrator.gitCommit(projectId, message, options)
   )
   ipcMain.handle('git:fetch', (_e, projectId: string) => orchestrator.gitFetch(projectId))
-  ipcMain.handle('git:pull', (_e, projectId: string) => orchestrator.gitPull(projectId))
-  ipcMain.handle('git:push', (_e, projectId: string) => orchestrator.gitPush(projectId))
+  ipcMain.handle('git:pull', (_e, projectId: string, options?: { rebase?: boolean }) =>
+    orchestrator.gitPull(projectId, options)
+  )
+  ipcMain.handle(
+    'git:push',
+    (_e, projectId: string, options?: { forceWithLease?: boolean; tags?: boolean }) =>
+      orchestrator.gitPush(projectId, options)
+  )
   ipcMain.handle('git:branches', (_e, projectId: string) => orchestrator.gitListBranches(projectId))
   ipcMain.handle('git:checkout', (_e, projectId: string, branchName: string) =>
     orchestrator.gitCheckoutBranch(projectId, branchName)
@@ -279,8 +286,77 @@ export function registerIpcHandlers(
   ipcMain.handle('git:create-branch', (_e, projectId: string, newBranchName: string) =>
     orchestrator.gitCreateBranch(projectId, newBranchName)
   )
-  ipcMain.handle('git:log', (_e, projectId: string, limit?: number) =>
-    orchestrator.gitLog(projectId, limit)
+  ipcMain.handle('git:merge-branch', (_e, projectId: string, branchName: string) =>
+    orchestrator.gitMergeBranch(projectId, branchName)
+  )
+  ipcMain.handle('git:abort-merge', (_e, projectId: string) => orchestrator.gitAbortMerge(projectId))
+  ipcMain.handle('git:delete-branch', (_e, projectId: string, branchName: string, force?: boolean) =>
+    orchestrator.gitDeleteBranch(projectId, branchName, force)
+  )
+  ipcMain.handle('git:stashes', (_e, projectId: string) => orchestrator.gitListStashes(projectId))
+  ipcMain.handle(
+    'git:stash-push',
+    (_e, projectId: string, message?: string, includeUntracked?: boolean) =>
+      orchestrator.gitPushStash(projectId, message, includeUntracked)
+  )
+  ipcMain.handle('git:stash-apply', (_e, projectId: string, ref: string) =>
+    orchestrator.gitApplyStash(projectId, ref)
+  )
+  ipcMain.handle('git:stash-pop', (_e, projectId: string, ref: string) =>
+    orchestrator.gitPopStash(projectId, ref)
+  )
+  ipcMain.handle('git:stash-drop', (_e, projectId: string, ref: string) =>
+    orchestrator.gitDropStash(projectId, ref)
+  )
+  ipcMain.handle('git:stash-files', (_e, projectId: string, ref: string) =>
+    orchestrator.gitStashFiles(projectId, ref)
+  )
+  ipcMain.handle('git:revert', (_e, projectId: string, commitHash: string) =>
+    orchestrator.gitRevertCommit(projectId, commitHash)
+  )
+  ipcMain.handle('git:reset', (_e, projectId: string, commitHash: string, mode: GitResetMode) =>
+    orchestrator.gitResetToCommit(projectId, commitHash, mode)
+  )
+  ipcMain.handle('git:cherry-pick', (_e, projectId: string, commitHash: string) =>
+    orchestrator.gitCherryPick(projectId, commitHash)
+  )
+  ipcMain.handle('git:tags', (_e, projectId: string) => orchestrator.gitListTags(projectId))
+  ipcMain.handle(
+    'git:create-tag',
+    (_e, projectId: string, tagName: string, commitHash?: string, message?: string) =>
+      orchestrator.gitCreateTag(projectId, tagName, commitHash, message)
+  )
+  ipcMain.handle('git:delete-tag', (_e, projectId: string, tagName: string) =>
+    orchestrator.gitDeleteTag(projectId, tagName)
+  )
+  ipcMain.handle('git:push-tag', (_e, projectId: string, tagName?: string) =>
+    orchestrator.gitPushTag(projectId, tagName)
+  )
+  ipcMain.handle('git:remotes', (_e, projectId: string) => orchestrator.gitListRemotes(projectId))
+  ipcMain.handle('git:add-remote', (_e, projectId: string, name: string, url: string) =>
+    orchestrator.gitAddRemote(projectId, name, url)
+  )
+  ipcMain.handle('git:set-remote-url', (_e, projectId: string, name: string, url: string) =>
+    orchestrator.gitSetRemoteUrl(projectId, name, url)
+  )
+  ipcMain.handle('git:remove-remote', (_e, projectId: string, name: string) =>
+    orchestrator.gitRemoveRemote(projectId, name)
+  )
+  ipcMain.handle('git:user-config-get', (_e, projectId: string) =>
+    orchestrator.gitGetUserConfig(projectId)
+  )
+  ipcMain.handle(
+    'git:user-config-set',
+    (_e, projectId: string, name: string, email: string, scope?: 'local' | 'global') =>
+      orchestrator.gitSetUserConfig(projectId, name, email, scope)
+  )
+  ipcMain.handle('git:add-gitignore', (_e, projectId: string, pattern: string) =>
+    orchestrator.gitAddToGitignore(projectId, pattern)
+  )
+  ipcMain.handle(
+    'git:log',
+    (_e, projectId: string, limit?: number, options?: { skip?: number; search?: string }) =>
+      orchestrator.gitLog(projectId, limit, options)
   )
   ipcMain.handle('git:commit-files', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitCommitFiles(projectId, commitHash)
@@ -349,6 +425,9 @@ export function registerIpcHandlers(
   })
   ipcMain.handle('window:is-maximized', () => {
     return getWindow()?.isMaximized() ?? false
+  })
+  ipcMain.handle('window:is-fullscreen', () => {
+    return getWindow()?.isFullScreen() ?? false
   })
 
   // Native Dialogs

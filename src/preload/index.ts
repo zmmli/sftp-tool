@@ -12,8 +12,13 @@ import type {
   GitCommitFile,
   GitCommitSummary,
   GitDiffResult,
+  GitRemoteInfo,
+  GitResetMode,
   GitSafeOpResult,
+  GitStashItem,
   GitStatusResult,
+  GitTagInfo,
+  GitUserConfig,
   ImportApplyRequest,
   ImportApplyResult,
   ImportPreviewResult,
@@ -47,6 +52,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): Unsubscribe {
 }
 
 export const api = {
+  platform: process.platform,
   // Projects & Settings
   listProjects: (): Promise<ProjectConfig[]> => ipcRenderer.invoke('projects:list'),
   saveProject: (input: ProjectInput): Promise<ProjectConfig> =>
@@ -210,16 +216,84 @@ export const api = {
   ): Promise<{ output: string; pushed: boolean }> =>
     ipcRenderer.invoke('git:commit', projectId, message, options),
   gitFetch: (projectId: string): Promise<string> => ipcRenderer.invoke('git:fetch', projectId),
-  gitPull: (projectId: string): Promise<GitSafeOpResult> => ipcRenderer.invoke('git:pull', projectId),
-  gitPush: (projectId: string): Promise<string> => ipcRenderer.invoke('git:push', projectId),
+  gitPull: (projectId: string, options?: { rebase?: boolean }): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:pull', projectId, options),
+  gitPush: (
+    projectId: string,
+    options?: { forceWithLease?: boolean; tags?: boolean }
+  ): Promise<string> => ipcRenderer.invoke('git:push', projectId, options),
   gitListBranches: (projectId: string): Promise<GitBranchInfo[]> =>
     ipcRenderer.invoke('git:branches', projectId),
   gitCheckoutBranch: (projectId: string, branchName: string): Promise<GitSafeOpResult> =>
     ipcRenderer.invoke('git:checkout', projectId, branchName),
   gitCreateBranch: (projectId: string, newBranchName: string): Promise<string> =>
     ipcRenderer.invoke('git:create-branch', projectId, newBranchName),
-  gitLog: (projectId: string, limit?: number): Promise<GitCommitSummary[]> =>
-    ipcRenderer.invoke('git:log', projectId, limit),
+  gitMergeBranch: (projectId: string, branchName: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:merge-branch', projectId, branchName),
+  gitAbortMerge: (projectId: string): Promise<string> =>
+    ipcRenderer.invoke('git:abort-merge', projectId),
+  gitDeleteBranch: (projectId: string, branchName: string, force?: boolean): Promise<string> =>
+    ipcRenderer.invoke('git:delete-branch', projectId, branchName, force),
+  gitListStashes: (projectId: string): Promise<GitStashItem[]> =>
+    ipcRenderer.invoke('git:stashes', projectId),
+  gitPushStash: (
+    projectId: string,
+    message?: string,
+    includeUntracked?: boolean
+  ): Promise<string> => ipcRenderer.invoke('git:stash-push', projectId, message, includeUntracked),
+  gitApplyStash: (projectId: string, ref: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:stash-apply', projectId, ref),
+  gitPopStash: (projectId: string, ref: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:stash-pop', projectId, ref),
+  gitDropStash: (projectId: string, ref: string): Promise<string> =>
+    ipcRenderer.invoke('git:stash-drop', projectId, ref),
+  gitStashFiles: (projectId: string, ref: string): Promise<GitCommitFile[]> =>
+    ipcRenderer.invoke('git:stash-files', projectId, ref),
+  gitRevertCommit: (projectId: string, commitHash: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:revert', projectId, commitHash),
+  gitResetToCommit: (
+    projectId: string,
+    commitHash: string,
+    mode: GitResetMode
+  ): Promise<GitSafeOpResult> => ipcRenderer.invoke('git:reset', projectId, commitHash, mode),
+  gitCherryPick: (projectId: string, commitHash: string): Promise<GitSafeOpResult> =>
+    ipcRenderer.invoke('git:cherry-pick', projectId, commitHash),
+  gitListTags: (projectId: string): Promise<GitTagInfo[]> =>
+    ipcRenderer.invoke('git:tags', projectId),
+  gitCreateTag: (
+    projectId: string,
+    tagName: string,
+    commitHash?: string,
+    message?: string
+  ): Promise<string> => ipcRenderer.invoke('git:create-tag', projectId, tagName, commitHash, message),
+  gitDeleteTag: (projectId: string, tagName: string): Promise<string> =>
+    ipcRenderer.invoke('git:delete-tag', projectId, tagName),
+  gitPushTag: (projectId: string, tagName?: string): Promise<string> =>
+    ipcRenderer.invoke('git:push-tag', projectId, tagName),
+  gitListRemotes: (projectId: string): Promise<GitRemoteInfo[]> =>
+    ipcRenderer.invoke('git:remotes', projectId),
+  gitAddRemote: (projectId: string, name: string, url: string): Promise<string> =>
+    ipcRenderer.invoke('git:add-remote', projectId, name, url),
+  gitSetRemoteUrl: (projectId: string, name: string, url: string): Promise<string> =>
+    ipcRenderer.invoke('git:set-remote-url', projectId, name, url),
+  gitRemoveRemote: (projectId: string, name: string): Promise<string> =>
+    ipcRenderer.invoke('git:remove-remote', projectId, name),
+  gitGetUserConfig: (projectId: string): Promise<GitUserConfig> =>
+    ipcRenderer.invoke('git:user-config-get', projectId),
+  gitSetUserConfig: (
+    projectId: string,
+    name: string,
+    email: string,
+    scope?: 'local' | 'global'
+  ): Promise<GitUserConfig> =>
+    ipcRenderer.invoke('git:user-config-set', projectId, name, email, scope),
+  gitAddToGitignore: (projectId: string, pattern: string): Promise<string> =>
+    ipcRenderer.invoke('git:add-gitignore', projectId, pattern),
+  gitLog: (
+    projectId: string,
+    limit?: number,
+    options?: { skip?: number; search?: string }
+  ): Promise<GitCommitSummary[]> => ipcRenderer.invoke('git:log', projectId, limit, options),
   gitCommitFiles: (projectId: string, commitHash: string): Promise<GitCommitFile[]> =>
     ipcRenderer.invoke('git:commit-files', projectId, commitHash),
   gitCommitFileDiff: (
@@ -275,8 +349,11 @@ export const api = {
   windowToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('window:toggle-maximize'),
   windowClose: (): Promise<void> => ipcRenderer.invoke('window:close'),
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+  windowIsFullscreen: (): Promise<boolean> => ipcRenderer.invoke('window:is-fullscreen'),
   onWindowMaximized: (cb: (maximized: boolean) => void): Unsubscribe =>
     subscribe('event:window-maximized', cb),
+  onWindowFullscreen: (cb: (fullscreen: boolean) => void): Unsubscribe =>
+    subscribe('event:window-fullscreen', cb),
 
   // Dialogs
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pick-folder'),

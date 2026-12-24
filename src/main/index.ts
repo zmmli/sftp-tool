@@ -154,12 +154,18 @@ function isAllowedAppNavigation(targetUrl: string): boolean {
 function createWindow(startHidden = false): void {
   const initialTheme = orchestrator?.getSettings().theme ?? 'light'
   const appIconPath = resolveAppIconPath()
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 880,
     minWidth: 1040,
     minHeight: 680,
-    frame: false,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 18 }
+        }
+      : { frame: false }),
     icon: appIconPath,
     backgroundColor: initialTheme === 'dark' ? '#1c1c1e' : '#f2f2f7',
     show: false,
@@ -202,6 +208,14 @@ function createWindow(startHidden = false): void {
 
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('event:window-maximized', false)
+  })
+
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('event:window-fullscreen', true)
+  })
+
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('event:window-fullscreen', false)
   })
 
   mainWindow.on('close', (event) => {

@@ -103,4 +103,111 @@ describe('GitService end-to-end operations', () => {
     await git.checkoutBranch(repoDir, defaultBranch)
     expect(fs.readFileSync(path.join(repoDir, 'app.ts'), 'utf8').trim()).toBe('export const v = 1;')
   })
+
+  it('supports stash, merge conflicts + abort, tags, remotes, user config, revert/reset/cherry-pick, log search, and .gitignore', async () => {
+    const repoDir = makeTempDir('sftp-git-adv-')
+    await git.initRepo(repoDir)
+
+    // User config get/set
+    const cfg = await git.setUserConfig(repoDir, 'Alice Dev', 'alice@example.com', 'local')
+    expect(cfg.localName).toBe('Alice Dev')
+    expect(cfg.localEmail).toBe('alice@example.com')
+
+    fs.writeFileSync(path.join(repoDir, 'file.txt'), 'line1\n', 'utf8')
+    await git.stage(repoDir)
+    await git.commit(repoDir, 'feat: base')
+    const baseBranch = (await git.getStatus(repoDir)).branch
+
+    // Remotes CRUD
+    await git.addRemote(repoDir, 'origin', 'https://example.com/demo/repo.git')
+    expect((await git.listRemotes(repoDir))[0]?.fetchUrl).toBe('https://example.com/demo/repo.git')
+    await git.setRemoteUrl(repoDir, 'origin', 'https://example.com/demo/repo2.git')
+    expect((await git.listRemotes(repoDir))[0]?.fetchUrl).toBe('https://example.com/demo/repo2.git')
+    await git.removeRemote(repoDir, 'origin')
+    expect(await git.listRemotes(repoDir)).toHaveLength(0)
+
+    // Stash push / list / files / pop / drop
+    fs.writeFileSync(path.join(repoDir, 'file.txt'), 'line1\nstash-change\n', 'utf8')
+    fs.writeFileSync(path.join(repoDir, 'temp-new.txt'), 'untracked', 'utf8')
+    await git.pushStash(repoDir, 'wip stash', true)
+    expect((await git.getStatus(repoDir)).totalChanges).toBe(0)
+
+    const stashes = await git.listStashes(repoDir)
+    expect(stashes).toHaveLength(1)
+    expect(stashes[0].message).toContain('wip stash')
+    const stashFiles = await git.getStashFiles(repoDir, stashes[0].ref)
+    expect(stashFiles.some((f) => f.path === 'file.txt')).toBe(true)
+
+    await git.popStash(repoDir, stashes[0].ref)
+    expect(fs.readFileSync(path.join(repoDir, 'file.txt'), 'utf8')).toContain('stash-change')
+    expect(fs.existsSync(path.join(repoDir, 'temp-new.txt'))).toBe(true)
+
+    // .gitignore helper
+    await git.addToGitignore(repoDir, 'temp-new.txt')
+    expect((await git.getStatus(repoDir)).unstaged.some((u) => u.path === 'temp-new.txt')).toBe(false)
+    await git.discard(repoDir, [{ path: 'file.txt', untracked: false }])
+    await git.stage(repoDir)
+    await git.commit(repoDir, 'chore: add gitignore')
+
+    // Branch merge conflict detection + abort + clean merge + deleteBranch
+    await git.createBranch(repoDir, 'feat/conflict')
+    fs.writeFileSync(path.join(repoDir, 'file.txt'), 'from-feature\n', 'utf8')
+    await git.stage(repoDir)
+    await git.commit(repoDir, 'feat: feature edit')
+    const featureHash = (await git.getLog(repoDir, 1))[0].hash
+
+    await git.checkoutBranch(repoDir, baseBranch)
+    fs.writeFileSync(path.join(repoDir, 'file.txt'), 'from-main\n', 'utf8')
+    await git.stage(repoDir)
+    await git.commit(repoDir, 'fix: main edit')
+
+    await expect(git.mergeBranch(repoDir, 'feat/conflict')).rejects.toThrow()
+    const conflictStatus = await git.getStatus(repoDir)
+    expect(conflictStatus.isMerging).toBe(true)
+    expect(conflictStatus.conflicted.some((c) => c.path === 'file.txt')).toBe(true)
+
+    await git.abortMerge(repoDir)
+    const afterAbort = await git.getStatus(repoDir)
+    expect(afterAbort.isMerging).toBe(false)
+    expect(afterAbort.conflicted).toHaveLength(0)
+
+    // Tags create / list / delete
+    await git.createTag(repoDir, 'v0.1.0', undefined, 'first release')
+    const tags = await git.listTags(repoDir)
+    expect(tags.some((t) => t.name === 'v0.1.0')).toBe(true)
+    await git.deleteTag(repoDir, 'v0.1.0')
+    expect(await git.listTags(repoDir)).toHaveLength(0)
+
+    // Log search
+    const found = await git.getLog(repoDir, 20, { search: 'main edit' })
+    expect(found).toHaveLength(1)
+    expect(found[0].subject).toBe('fix: main edit')
+
+    // Revert + Reset soft
+    const beforeRevertHash = found[0].hash
+    await git.revertCommit(repoDir, beforeRevertHash)
+    expect(fs.readFileSync(path.join(repoDir, 'file.txt'), 'utf8').trim()).toBe('line1')
+    await git.resetToCommit(repoDir, beforeRevertHash, 'hard')
+    expect(fs.readFileSync(path.join(repoDir, 'file.txt'), 'utf8').trim()).toBe('from-main')
+
+    // Cherry-pick on clean file
+    await git.createBranch(repoDir, 'feat/cp-source')
+    fs.writeFileSync(path.join(repoDir, 'extra.ts'), 'export const ok = true\n', 'utf8')
+    await git.stage(repoDir)
+    await git.commit(repoDir, 'feat: add extra')
+    const cpHash = (await git.getLog(repoDir, 1))[0].hash
+    await git.checkoutBranch(repoDir, baseBranch)
+    await git.cherryPick(repoDir, cpHash)
+    expect(fs.existsSync(path.join(repoDir, 'extra.ts'))).toBe(true)
+
+    // Delete branch (force)
+    await git.deleteBranch(repoDir, 'feat/conflict', true)
+    await git.deleteBranch(repoDir, 'feat/cp-source', true)
+    expect(featureHash).toBeTruthy()
+
+    // Flag injection guards
+    await expect(git.applyStash(repoDir, '--evil')).rejects.toThrow(/非法的储藏引用/)
+    await expect(git.createTag(repoDir, '--bad')).rejects.toThrow(/非法的标签名称/)
+    await expect(git.addRemote(repoDir, '-origin', 'https://a.com/b.git')).rejects.toThrow(/非法的远程仓库名称/)
+  })
 })

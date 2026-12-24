@@ -66,10 +66,18 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [maximized, setMaximized] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const isMac = window.sftpApi.platform === 'darwin'
 
   useEffect(() => {
     void window.sftpApi.windowIsMaximized().then(setMaximized)
-    return window.sftpApi.onWindowMaximized(setMaximized)
+    void window.sftpApi.windowIsFullscreen().then(setFullscreen)
+    const unsubMax = window.sftpApi.onWindowMaximized(setMaximized)
+    const unsubFs = window.sftpApi.onWindowFullscreen(setFullscreen)
+    return () => {
+      unsubMax()
+      unsubFs()
+    }
   }, [])
 
   const connState = status?.connectionState ?? 'disconnected'
@@ -135,7 +143,9 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
     <div className="shrink-0 z-30">
       <header
         onDoubleClick={() => void window.sftpApi.windowToggleMaximize()}
-        className="h-[52px] ios-glass border-b border-ios-border px-3 flex items-center justify-between gap-2 select-none app-drag"
+        className={`h-[52px] ios-glass border-b border-ios-border pr-3 flex items-center justify-between gap-2 select-none app-drag ${
+          isMac && !fullscreen ? 'pl-[82px]' : 'pl-3'
+        }`}
       >
         {/* Left: App Brand + Active Project Pill */}
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -345,7 +355,9 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                 {updateState.status === 'downloading'
                   ? `更新中 ${Math.round(updateState.progress?.percent ?? 0)}%`
                   : updateState.status === 'downloaded'
-                    ? '重启安装更新'
+                    ? updateState.downloadedFilePath
+                      ? '打开新版 DMG'
+                      : '重启安装更新'
                     : `新版本 v${updateState.latestVersion}`}
               </button>
             )}
@@ -466,36 +478,40 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
             )}
           </div>
 
-          <div className="h-4 w-px bg-ios-border shrink-0 mx-0.5" />
+          {!isMac && (
+            <>
+              <div className="h-4 w-px bg-ios-border shrink-0 mx-0.5" />
 
-          {/* Right-aligned Window Controls: Minimize, Maximize/Restore, Close */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={() => void window.sftpApi.windowMinimize()}
-              className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
-              title="最小化"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => void window.sftpApi.windowToggleMaximize()}
-              className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
-              title={maximized ? '还原窗口' : '最大化窗口'}
-            >
-              {maximized ? (
-                <Minimize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
-              )}
-            </button>
-            <button
-              onClick={() => void window.sftpApi.windowClose()}
-              className="w-7 h-7 rounded-lg hover:bg-[#e81123] text-ios-secondary hover:text-white flex items-center justify-center transition active:scale-95"
-              title={settings.minimizeToTray ? '最小化到托盘' : '关闭窗口'}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+              {/* Right-aligned Window Controls (Windows / Linux only; macOS uses native left traffic lights) */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  onClick={() => void window.sftpApi.windowMinimize()}
+                  className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
+                  title="最小化"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => void window.sftpApi.windowToggleMaximize()}
+                  className="w-7 h-7 rounded-lg hover:bg-ios-fill text-ios-secondary hover:text-ios-label flex items-center justify-center transition active:scale-95"
+                  title={maximized ? '还原窗口' : '最大化窗口'}
+                >
+                  {maximized ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <button
+                  onClick={() => void window.sftpApi.windowClose()}
+                  className="w-7 h-7 rounded-lg hover:bg-[#e81123] text-ios-secondary hover:text-white flex items-center justify-center transition active:scale-95"
+                  title={settings.minimizeToTray ? '最小化到托盘' : '关闭窗口'}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 

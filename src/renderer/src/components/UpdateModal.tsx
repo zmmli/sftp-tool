@@ -23,6 +23,8 @@ export const UpdateModal: React.FC = () => {
   const status = state?.status ?? 'idle'
   const currentVersion = state?.currentVersion ?? '1.0.0'
   const progress = state?.progress
+  const isMac = (state?.platform ?? window.sftpApi.platform) === 'darwin'
+  const canDownloadInApp = Boolean(state?.canAutoInstall || state?.canDirectDownloadDmg)
 
   const handleDownload = () => {
     void window.sftpApi.downloadUpdate()
@@ -120,7 +122,11 @@ export const UpdateModal: React.FC = () => {
 
               {!state?.canAutoInstall && (
                 <div className="text-[11px] text-[#c96a00] dark:text-[#ff9f0a] bg-ios-orange/12 rounded-xl px-3 py-2">
-                  当前为绿色解压版/开发模式，请点击下方按钮前往 GitHub Releases 下载安装包（使用安装版后支持应用内一键下载并自动安装）。
+                  {isMac
+                    ? state?.canDirectDownloadDmg
+                      ? 'macOS 未签名版本无法热重启替换，但支持应用内直接下载对应架构的 .dmg 安装包并自动打开，拖入「应用程序」覆盖即可（配置与密码会自动保留）。'
+                      : 'macOS 未签名版本需前往 GitHub Releases 下载最新 .dmg，打开后拖入「应用程序」覆盖即可（配置与密码会自动保留）。'
+                    : '当前为绿色便携版/开发模式，请前往 GitHub Releases 下载安装包（使用 Windows 安装版后支持应用内一键下载并自动安装）。'}
                 </div>
               )}
             </div>
@@ -162,7 +168,9 @@ export const UpdateModal: React.FC = () => {
                 新版本 v{state?.latestVersion} 已下载就绪
               </div>
               <p className="text-[11px] text-ios-secondary">
-                点击下方按钮将自动停止文件监听、断开服务器连接并重启安装更新。
+                {state?.downloadedFilePath
+                  ? '新版 .dmg 已下载到「下载」文件夹，点击下方按钮自动挂载打开，将应用拖入「应用程序」即可完成升级。'
+                  : '点击下方按钮将自动停止文件监听、断开服务器连接并重启安装更新。'}
               </p>
             </div>
           )}
@@ -196,10 +204,10 @@ export const UpdateModal: React.FC = () => {
                 onClick={handleDownload}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm transition"
               >
-                {state?.canAutoInstall ? (
+                {canDownloadInApp ? (
                   <>
                     <Download className="w-3.5 h-3.5" />
-                    立即更新
+                    {isMac ? '下载新版 DMG' : '立即更新'}
                   </>
                 ) : (
                   <>
@@ -216,7 +224,7 @@ export const UpdateModal: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-ios-green hover:brightness-110 text-white text-xs font-medium shadow-sm transition"
               >
                 <RotateCw className="w-3.5 h-3.5" />
-                立即重启并安装
+                {state?.downloadedFilePath ? '打开 DMG 安装' : '立即重启并安装'}
               </button>
             )}
 

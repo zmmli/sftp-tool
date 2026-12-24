@@ -205,6 +205,7 @@ export interface GitChangeItem {
   unstaged: boolean
   untracked: boolean
   deleted: boolean
+  conflicted?: boolean
 }
 
 export interface GitBranchInfo {
@@ -231,6 +232,34 @@ export interface GitCommitFile {
   oldPath?: string
 }
 
+export interface GitStashItem {
+  ref: string
+  hash: string
+  message: string
+  relativeTime: string
+}
+
+export interface GitTagInfo {
+  name: string
+  shortHash: string
+  subject: string
+}
+
+export interface GitRemoteInfo {
+  name: string
+  fetchUrl: string
+  pushUrl: string
+}
+
+export interface GitUserConfig {
+  localName: string
+  localEmail: string
+  effectiveName: string
+  effectiveEmail: string
+}
+
+export type GitResetMode = 'soft' | 'mixed' | 'hard'
+
 export interface GitStatusResult {
   isRepo: boolean
   gitAvailable: boolean
@@ -241,6 +270,8 @@ export interface GitStatusResult {
   behind: number
   staged: GitChangeItem[]
   unstaged: GitChangeItem[]
+  conflicted: GitChangeItem[]
+  isMerging: boolean
   totalChanges: number
   error?: string
 }
@@ -289,6 +320,9 @@ export interface UpdateState {
   releaseDate?: string
   releaseUrl: string
   canAutoInstall: boolean
+  canDirectDownloadDmg?: boolean
+  downloadedFilePath?: string
+  platform?: NodeJS.Platform
   progress?: UpdateDownloadProgress
   message?: string
   error?: string
