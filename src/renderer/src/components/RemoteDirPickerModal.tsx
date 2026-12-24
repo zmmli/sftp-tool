@@ -25,12 +25,38 @@ interface RemoteDirPickerModalProps {
   onSelect: (remotePath: string) => void
 }
 
+function isWinOrUnc(p: string): boolean {
+  const t = p.trim()
+  return /^[a-zA-Z]:([\\/]|$)/.test(t) || /^(\\\\|\/\/)[^\\/]+[\\/]+[^\\/]+/.test(t)
+}
+
 function getParentRemotePath(remotePath: string): string {
-  const cleaned = remotePath.trim().replace(/\/+/g, '/').replace(/\/$/, '')
+  const trimmed = remotePath.trim()
+  if (isWinOrUnc(trimmed)) {
+    const norm = trimmed.replace(/\//g, '\\').replace(/\\+$/, '')
+    if (/^[a-zA-Z]:$/.test(norm)) return `${norm}\\`
+    if (/^\\\\[^\\]+\\[^\\]+$/.test(norm)) return `${norm}\\`
+    const idx = norm.lastIndexOf('\\')
+    if (idx < 0) return norm
+    const parent = norm.slice(0, idx)
+    if (/^[a-zA-Z]:$/.test(parent)) return `${parent}\\`
+    if (/^\\\\[^\\]+\\[^\\]+$/.test(parent)) return `${parent}\\`
+    return parent
+  }
+  const cleaned = trimmed.replace(/\/+/g, '/').replace(/\/$/, '')
   if (!cleaned || cleaned === '/') return '/'
   const idx = cleaned.lastIndexOf('/')
   if (idx <= 0) return '/'
   return cleaned.slice(0, idx)
+}
+
+function joinPickerChild(base: string, child: string, isSmb: boolean): string {
+  if (isSmb && isWinOrUnc(base)) {
+    const cleanChild = child.trim().replace(/\//g, '\\').replace(/^\\+|\\+$/g, '')
+    return base.endsWith('\\') ? `${base}${cleanChild}` : `${base}\\${cleanChild}`
+  }
+  const cleanChild = child.trim().replace(/^\/+|\/+$/g, '')
+  return base === '/' ? `/${cleanChild}` : `${base.replace(/\/+$/, '')}/${cleanChild}`
 }
 
 export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
@@ -95,23 +121,27 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
     })
   }, [entries, query, showFiles])
 
+  const isSmb = sftp.protocol === 'smb'
   const breadcrumbSegments = useMemo(() => {
+    if (isSmb && isWinOrUnc(currentPath)) {
+      return currentPath.replace(/\//g, '\\').split('\\').filter(Boolean)
+    }
     return currentPath.split('/').filter(Boolean)
-  }, [currentPath])
+  }, [currentPath, isSmb])
 
   if (!open) return null
 
   const handleJumpSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    const target = pathInput.trim() || '/'
+    const target = pathInput.trim() || (isSmb ? currentPath : '/')
     void loadDirectory(target)
   }
 
   const handleCreateDir = async (e: React.FormEvent) => {
     e.preventDefault()
-    const clean = newDirName.trim().replace(/^\/+|\/+$/g, '')
+    const clean = newDirName.trim().replace(/^[\\/]+|[\\/]+$/g, '')
     if (!clean) return
-    const fullNewPath = currentPath === '/' ? `/${clean}` : `${currentPath}/${clean}`
+    const fullNewPath = joinPickerChild(currentPath, clean, isSmb)
     setCreatingBusy(true)
     setError(null)
     try {
@@ -147,10 +177,12 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-[14px] font-semibold text-ios-label truncate">
-                浏览并指定远程 {protocolLabel(sftp)} 目录
+                {isSmb ? '浏览并指定 SMB 挂载盘目录' : `浏览并指定远程 ${protocolLabel(sftp)} 目录`}
               </h3>
               <div className="text-[11px] font-mono text-ios-tertiary truncate">
-                {sftp.username}@{sftp.host}:{sftp.port || 22}
+                {isSmb
+                  ? currentPath || initialPath || '本地挂载盘'
+                  : `${sftp.username}@${sftp.host}:${sftp.port || 22}`}
               </div>
             </div>
           </div>
@@ -169,12 +201,12 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => void loadDirectory('/')}
+                onClick={() => void loadDirectory(isSmb ? homePath : '/')}
                 disabled={loading}
                 className="px-2.5 py-1.5 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40 transition"
-                title="跳转到服务器根目录 /"
+                title={isSmb ? `跳转到起始目录 (${homePath})` : '跳转到服务器根目录 /'}
               >
-                <HardDrive className="w-3.5 h-3.5 text-ios-blue" />/
+                <HardDrive className="w-3.5 h-3.5 text-ios-blue" />{isSmb ? '根' : '/'}
               </button>
               <button
                 type="button"
@@ -188,7 +220,7 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
               <button
                 type="button"
                 onClick={() => void loadDirectory(getParentRemotePath(currentPath))}
-                disabled={loading || currentPath === '/'}
+                disabled={loading || getParentRemotePath(currentPath) === currentPath}
                 className="p-1.5 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label disabled:opacity-35 transition"
                 title="返回上一级目录"
               >
@@ -267,18 +299,28 @@ export const RemoteDirPickerModal: React.FC<RemoteDirPickerModalProps> = ({
           {/* Breadcrumb + Search + Show Files toggle */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-0.5 text-[11px] text-ios-secondary overflow-x-auto whitespace-nowrap">
-              <button
-                type="button"
-                onClick={() => void loadDirectory('/')}
-                className="px-1.5 py-0.5 rounded-lg hover:bg-ios-fill hover:text-ios-label font-mono transition"
-              >
-                /
-              </button>
+              {!(isSmb && isWinOrUnc(currentPath)) && (
+                <button
+                  type="button"
+                  onClick={() => void loadDirectory('/')}
+                  className="px-1.5 py-0.5 rounded-lg hover:bg-ios-fill hover:text-ios-label font-mono transition"
+                >
+                  /
+                </button>
+              )}
               {breadcrumbSegments.map((seg, idx) => {
-                const segPath = `/${breadcrumbSegments.slice(0, idx + 1).join('/')}`
+                const isUnc = isSmb && currentPath.replace(/\//g, '\\').startsWith('\\\\')
+                const isDrive = isSmb && isWinOrUnc(currentPath) && !isUnc
+                const segPath = isUnc
+                  ? `\\\\${breadcrumbSegments.slice(0, idx + 1).join('\\')}${idx <= 1 ? '\\' : ''}`
+                  : isDrive
+                    ? `${breadcrumbSegments.slice(0, idx + 1).join('\\')}${idx === 0 ? '\\' : ''}`
+                    : `/${breadcrumbSegments.slice(0, idx + 1).join('/')}`
                 return (
                   <React.Fragment key={segPath}>
-                    <ChevronRight className="w-3 h-3 text-ios-tertiary shrink-0" />
+                    {(idx > 0 || !(isSmb && isWinOrUnc(currentPath))) && (
+                      <ChevronRight className="w-3 h-3 text-ios-tertiary shrink-0" />
+                    )}
                     <button
                       type="button"
                       onClick={() => void loadDirectory(segPath)}

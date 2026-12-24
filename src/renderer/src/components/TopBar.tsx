@@ -24,7 +24,12 @@ import {
   UploadCloud,
   X
 } from 'lucide-react'
-import { protocolLabel, type ProjectConfig, type ProjectRuntimeStatus } from '@shared/types'
+import {
+  isRemoteSyncProtocol,
+  protocolLabel,
+  type ProjectConfig,
+  type ProjectRuntimeStatus
+} from '@shared/types'
 import appIcon from '../assets/app-icon.png'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
@@ -72,6 +77,10 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
   const isConnecting = connState === 'connecting' || connState === 'reconnecting'
   const watching = status?.watching ?? false
   const paused = status?.paused ?? false
+  const projectProtocol = project?.sftp.protocol ?? 'sftp'
+  const isGitOnly = !isRemoteSyncProtocol(projectProtocol)
+  const isSmb = projectProtocol === 'smb'
+  const isSftp = projectProtocol === 'sftp'
 
   const connBadge = (() => {
     switch (connState) {
@@ -126,10 +135,10 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
     <div className="shrink-0 z-30">
       <header
         onDoubleClick={() => void window.sftpApi.windowToggleMaximize()}
-        className="h-[52px] ios-glass border-b border-ios-border px-4 flex items-center justify-between gap-4 select-none app-drag"
+        className="h-[52px] ios-glass border-b border-ios-border px-3 flex items-center justify-between gap-2 select-none app-drag"
       >
         {/* Left: App Brand + Active Project Pill */}
-        <div className="flex items-center gap-3.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {/* iOS Squircle Brand Icon */}
           <div className="flex items-center gap-2 shrink-0">
             <img
@@ -138,7 +147,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
               className="w-7 h-7 rounded-[7px] shadow-sm select-none"
               draggable={false}
             />
-            <span className="font-semibold text-[13px] tracking-tight text-ios-label">
+            <span className="hidden xl:inline font-semibold text-[13px] tracking-tight text-ios-label">
               SFTP Auto-Sync
             </span>
           </div>
@@ -146,34 +155,51 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
           {project && (
             <>
               <div className="h-4 w-px bg-ios-border shrink-0" />
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[13px] font-semibold text-ios-label truncate max-w-[140px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[13px] font-semibold text-ios-label truncate max-w-[120px]">
                   {project.name}
                 </span>
-                <span className="text-[11px] font-mono text-ios-secondary bg-ios-fill px-2.5 py-0.5 rounded-full truncate max-w-[175px]">
-                  {protocolLabel(project.sftp)} · {project.sftp.username}@{project.sftp.host}
-                </span>
                 <span
-                  title={status?.connectionError}
-                  className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full shrink-0 ${connBadge.cls}`}
+                  title={
+                    isGitOnly
+                      ? project.localPath
+                      : isSmb
+                        ? project.remotePath
+                        : `${project.sftp.username}@${project.sftp.host}`
+                  }
+                  className="hidden 2xl:inline text-[11px] font-mono text-ios-secondary bg-ios-fill px-2.5 py-0.5 rounded-full truncate max-w-[180px]"
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${connBadge.dot}`} />
-                  {connBadge.text}
+                  {isGitOnly
+                    ? `纯 Git · ${project.localPath}`
+                    : isSmb
+                      ? `SMB · ${project.remotePath}`
+                      : `${protocolLabel(project.sftp)} · ${project.sftp.username}@${project.sftp.host}`}
                 </span>
-
-                {/* iOS Workspace View Segmented Switcher: Files | Editor | Git */}
-                <div className="inline-flex items-center p-0.5 rounded-full bg-ios-fill app-no-drag shrink-0 ml-1">
-                  <button
-                    onClick={() => setActiveView('files')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
-                      activeView === 'files'
-                        ? 'bg-ios-card text-ios-label shadow-ios-pill'
-                        : 'text-ios-secondary hover:text-ios-label'
-                    }`}
+                {!isGitOnly && (
+                  <span
+                    title={status?.connectionError}
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${connBadge.cls}`}
                   >
-                    <FolderOpen className="w-3 h-3" />
-                    双栏文件
-                  </button>
+                    <span className={`w-1.5 h-1.5 rounded-full ${connBadge.dot}`} />
+                    {connBadge.text}
+                  </span>
+                )}
+
+                {/* iOS Workspace View Segmented Switcher */}
+                <div className="inline-flex items-center p-0.5 rounded-full bg-ios-fill app-no-drag shrink-0 ml-1">
+                  {!isGitOnly && (
+                    <button
+                      onClick={() => setActiveView('files')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
+                        activeView === 'files'
+                          ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                          : 'text-ios-secondary hover:text-ios-label'
+                      }`}
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      双栏文件
+                    </button>
+                  )}
                   <button
                     onClick={() => setActiveView('editor')}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
@@ -202,7 +228,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                       </span>
                     )}
                   </button>
-                  {project.sftp.protocol !== 'ftp' && (
+                  {isSftp && (
                     <button
                       onClick={() => setActiveView('terminal')}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
@@ -223,65 +249,73 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
         </div>
 
         {/* Right: iOS Capsule Controls */}
-        <div className="flex items-center gap-2 shrink-0 app-no-drag">
+        <div className="flex items-center gap-1.5 shrink-0 app-no-drag">
           {project && (
             <>
-              <button
-                onClick={handleToggleConnection}
-                disabled={busyAction}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition active:scale-[0.97] ${
-                  isConnected
-                    ? 'bg-ios-fill hover:bg-ios-fill-strong text-ios-label'
-                    : 'bg-ios-blue hover:brightness-110 text-white shadow-sm'
-                }`}
-              >
-                {isConnecting ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : isConnected ? (
-                  <PlugZap className="w-3.5 h-3.5 text-ios-green" />
-                ) : (
-                  <Plug className="w-3.5 h-3.5" />
-                )}
-                {isConnected ? '断开' : isConnecting ? '取消' : '连接并监听'}
-              </button>
+              {!isGitOnly && (
+                <>
+                  <button
+                    onClick={handleToggleConnection}
+                    disabled={busyAction}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition active:scale-[0.97] ${
+                      isConnected
+                        ? 'bg-ios-fill hover:bg-ios-fill-strong text-ios-label'
+                        : 'bg-ios-blue hover:brightness-110 text-white shadow-sm'
+                    }`}
+                  >
+                    {isConnecting ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : isConnected ? (
+                      <PlugZap className="w-3.5 h-3.5 text-ios-green" />
+                    ) : (
+                      <Plug className="w-3.5 h-3.5" />
+                    )}
+                    {isConnected ? '断开连接' : isConnecting ? '取消' : '连接'}
+                  </button>
 
-              <button
-                onClick={() => void toggleWatch(project.id, !watching)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition active:scale-[0.97] ${
-                  watching
-                    ? 'bg-ios-green/15 text-[#1e8e3e] dark:text-[#30d158] hover:bg-ios-green/22'
-                    : 'bg-ios-fill hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label'
-                }`}
-                title="开启后，AI 工具或其他外部编辑器修改本地文件将自动上传到远程服务器"
-              >
-                <Radar className={`w-3.5 h-3.5 ${watching && !paused ? 'animate-pulse' : ''}`} />
-                {watching ? '监听中' : '开启监听'}
-              </button>
+                  <div
+                    className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full text-xs font-medium whitespace-nowrap transition ${
+                      watching
+                        ? 'bg-ios-green/15 text-[#1e8e3e] dark:text-[#30d158]'
+                        : 'bg-ios-fill text-ios-secondary'
+                    }`}
+                    title="独立监听开关：开启后，本地文件改动将自动同步到目标目录"
+                  >
+                    <Radar className={`w-3.5 h-3.5 ${watching && !paused ? 'animate-pulse' : ''}`} />
+                    <span>监听</span>
+                    <IosSwitch
+                      size="sm"
+                      checked={watching}
+                      onChange={(next) => void toggleWatch(project.id, next)}
+                    />
+                  </div>
 
-              {watching && (
-                <button
-                  onClick={() => void setPaused(project.id, !paused)}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium transition active:scale-[0.97] ${
-                    paused
-                      ? 'bg-ios-orange/18 text-[#c96a00] dark:text-[#ff9f0a]'
-                      : 'bg-ios-fill hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label'
-                  }`}
-                  title={paused ? '恢复上传队列' : '临时暂停自动上传'}
-                >
-                  {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  {paused ? '恢复' : '暂停'}
-                </button>
+                  {watching && (
+                    <button
+                      onClick={() => void setPaused(project.id, !paused)}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium transition active:scale-[0.97] ${
+                        paused
+                          ? 'bg-ios-orange/18 text-[#c96a00] dark:text-[#ff9f0a]'
+                          : 'bg-ios-fill hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label'
+                      }`}
+                      title={paused ? '恢复上传队列' : '临时暂停自动上传'}
+                    >
+                      {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                      {paused ? '恢复' : '暂停'}
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => void openFullSyncModal(project.id)}
+                    disabled={!isConnected}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label disabled:opacity-35 disabled:cursor-not-allowed transition active:scale-[0.97]"
+                    title="扫描本地与目标目录的所有文件差异并批量上传"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5 text-ios-blue" />
+                    差异扫描
+                  </button>
+                </>
               )}
-
-              <button
-                onClick={() => void openFullSyncModal(project.id)}
-                disabled={!isConnected}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label disabled:opacity-35 disabled:cursor-not-allowed transition active:scale-[0.97]"
-                title="扫描本地与远程的所有文件差异并批量上传"
-              >
-                <UploadCloud className="w-3.5 h-3.5 text-ios-blue" />
-                差异扫描
-              </button>
 
               <button
                 onClick={() => openEditProjectModal(project)}

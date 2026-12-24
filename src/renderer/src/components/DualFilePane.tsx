@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   ChevronRight,
   Download,
+  Eye,
   EyeOff,
   FileCode2,
   FilePenLine,
@@ -76,10 +77,12 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
   const {
     settings,
     badgesByProject,
+    downloadProgressByProject,
     localRefreshTick,
     remoteRefreshTick,
     openDiffModal,
     openFileInEditor,
+    openFullSyncModal,
     updateProjectRemotePath,
     connectProject,
     showToast,
@@ -100,7 +103,10 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
   const [remotePickerOpen, setRemotePickerOpen] = useState(false)
 
   const isConnected = status?.connectionState === 'connected'
+  const isSmb = project.sftp.protocol === 'smb'
   const badges = badgesByProject[project.id] ?? {}
+  const downloadProgress = downloadProgressByProject[project.id] ?? null
+  const [downloadingDir, setDownloadingDir] = useState(false)
 
   useEffect(() => {
     setLocalDir('')
@@ -196,13 +202,59 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
   }
 
   const handleDownloadNode = async (node: FileTreeNode) => {
-    if (node.isDirectory) return
+    if (node.isDirectory) {
+      if (
+        !window.confirm(
+          `确定要从${isSmb ? '挂载盘' : '远程服务器'}下载目录「${node.relPath}」中的全部非忽略文件并覆盖本地同名文件吗？`
+        )
+      ) {
+        return
+      }
+      setDownloadingDir(true)
+      try {
+        const res = await window.sftpApi.downloadPaths(project.id, [node.relPath])
+        const summary = `已下载 ${res.downloadedCount} 个文件${
+          res.skippedCount > 0 ? `，跳过忽略 ${res.skippedCount} 项` : ''
+        }${res.failedCount > 0 ? `，失败 ${res.failedCount} 个` : ''}`
+        showToast(res.failedCount > 0 ? 'error' : 'success', summary)
+        bumpLocalRefresh()
+      } catch (err) {
+        showToast('error', `下载失败: ${err instanceof Error ? err.message : String(err)}`)
+      } finally {
+        setDownloadingDir(false)
+      }
+      return
+    }
     try {
       await window.sftpApi.downloadFile(project.id, node.relPath)
       showToast('success', `已拉取到本地：${node.relPath}`)
       bumpLocalRefresh()
     } catch (err) {
       showToast('error', `下载失败: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const handleDownloadCurrentFolder = async () => {
+    const label = remoteDir ? `目录「${remoteDir}」` : '根目录'
+    if (
+      !window.confirm(
+        `确定要一键从${isSmb ? '挂载盘' : '远程服务器'}下载${label}中的全部非忽略文件并覆盖本地同名文件吗？`
+      )
+    ) {
+      return
+    }
+    setDownloadingDir(true)
+    try {
+      const res = await window.sftpApi.downloadPaths(project.id, [remoteDir || ''])
+      const summary = `下载完成：成功 ${res.downloadedCount} 个${
+        res.skippedCount > 0 ? `，跳过忽略 ${res.skippedCount} 项` : ''
+      }${res.failedCount > 0 ? `，失败 ${res.failedCount} 个` : ''}`
+      showToast(res.failedCount > 0 ? 'error' : 'success', summary)
+      bumpLocalRefresh()
+    } catch (err) {
+      showToast('error', `下载失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setDownloadingDir(false)
     }
   }
 
@@ -225,6 +277,19 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
     await window.sftpApi.addIgnorePattern(project.id, pattern)
     showToast('info', `已加入忽略规则：${pattern}`)
     bumpLocalRefresh()
+    bumpRemoteRefresh()
+  }
+
+  const handleRemoveIgnore = async (node: FileTreeNode) => {
+    const pattern = node.isDirectory ? `${node.relPath}/` : node.relPath
+    const res = await window.sftpApi.removeIgnorePattern(project.id, pattern)
+    if (res.removed) {
+      showToast('success', `已取消忽略：${pattern}`)
+      bumpLocalRefresh()
+      bumpRemoteRefresh()
+    } else {
+      showToast('info', `该项可能来自 .gitignore、通配规则或内置安全忽略，请在「忽略规则 / .gitignore」中调整`)
+    }
   }
 
   const handleMkdirRemote = async () => {
@@ -449,7 +514,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                           对比
                         </button>
                       )}
-                      {!node.ignored && (
+                      {!node.ignored ? (
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
@@ -459,6 +524,17 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                           title="加入忽略规则"
                         >
                           <EyeOff className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleRemoveIgnore(node)
+                          }}
+                          className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-green"
+                          title="取消忽略（从自定义忽略规则移除）"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
@@ -476,9 +552,15 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-6 h-6 rounded-lg bg-ios-green/14 flex items-center justify-center shrink-0">
-                <Server className="w-3.5 h-3.5 text-ios-green" />
+                {isSmb ? (
+                  <HardDrive className="w-3.5 h-3.5 text-ios-green" />
+                ) : (
+                  <Server className="w-3.5 h-3.5 text-ios-green" />
+                )}
               </div>
-              <span className="text-[13px] font-semibold text-ios-label shrink-0">远程服务器</span>
+              <span className="text-[13px] font-semibold text-ios-label shrink-0">
+                {isSmb ? 'SMB 挂载盘' : '远程服务器'}
+              </span>
               <span
                 className="text-[11px] font-mono text-ios-tertiary truncate"
                 title={project.remotePath}
@@ -488,9 +570,33 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
+                onClick={() => void openFullSyncModal(project.id, 'download')}
+                disabled={!isConnected || downloadingDir}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label disabled:opacity-35 transition"
+                title={`扫描${isSmb ? '挂载盘' : '远程服务器'}新增或更新于本地的文件，预览后再勾选拉取`}
+              >
+                <ArrowLeftRight className="w-3 h-3 text-ios-green" />
+                反向扫描
+              </button>
+              <button
+                onClick={() => void handleDownloadCurrentFolder()}
+                disabled={!isConnected || downloadingDir}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-green/14 hover:bg-ios-green/22 text-[#1e8e3e] dark:text-[#30d158] disabled:opacity-35 transition"
+                title="一键下载当前远程目录中的所有非忽略文件到本地"
+              >
+                {downloadingDir ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Download className="w-3 h-3" />
+                )}
+                {downloadingDir && downloadProgress
+                  ? `下载中 ${downloadProgress.done}/${downloadProgress.total}`
+                  : '下载本目录'}
+              </button>
+              <button
                 onClick={() => setRemotePickerOpen(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ios-fill hover:bg-ios-fill-strong text-ios-label transition"
-                title="连接服务器并更换远程目标目录"
+                title="更换目标目录"
               >
                 <FolderSearch className="w-3 h-3 text-ios-green" />
                 指定目录
@@ -536,8 +642,11 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                 <Server className="w-6 h-6 text-ios-tertiary" />
               </div>
               <p className="text-xs text-ios-secondary mb-4 max-w-xs leading-relaxed">
-                尚未连接到 <span className="font-mono text-ios-label">{project.sftp.host}</span>
-                ，连接后即可查看远程代码并实时自动推送 AI 改动
+                尚未连接到{' '}
+                <span className="font-mono text-ios-label">
+                  {isSmb ? project.remotePath : project.sftp.host}
+                </span>
+                ，连接后即可查看目标目录并双向同步文件
               </p>
               <button
                 onClick={() => void connectProject(project.id)}
@@ -578,7 +687,9 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                     void openDiffModal(project.id, node.relPath)
                   }
                 }}
-                className="group px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs hover:bg-ios-fill cursor-pointer select-none transition-colors"
+                className={`group px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs hover:bg-ios-fill cursor-pointer select-none transition-colors ${
+                  node.ignored ? 'opacity-45' : ''
+                }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   {node.isDirectory ? (
@@ -587,6 +698,7 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                     <FileCode2 className="w-4 h-4 text-ios-secondary shrink-0" />
                   )}
                   <span className="truncate font-mono text-ios-label">{node.name}</span>
+                  {node.ignored && renderSyncBadge('ignored', true)}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -598,31 +710,57 @@ export const DualFilePane: React.FC<DualFilePaneProps> = ({ project, status }) =
                   </span>
 
                   <div className="hidden group-hover:flex items-center gap-1">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handleDownloadNode(node)
+                      }}
+                      disabled={downloadingDir}
+                      className="px-2.5 py-0.5 rounded-full bg-ios-green text-white text-[11px] font-medium hover:brightness-110 disabled:opacity-40 inline-flex items-center gap-1"
+                      title={
+                        node.isDirectory
+                          ? '下载此目录中的所有非忽略文件到本地'
+                          : '从远程拉取覆盖本地文件'
+                      }
+                    >
+                      <Download className="w-3 h-3" />
+                      拉取
+                    </button>
                     {!node.isDirectory && (
-                      <>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleDownloadNode(node)
-                          }}
-                          className="px-2.5 py-0.5 rounded-full bg-ios-green text-white text-[11px] font-medium hover:brightness-110 inline-flex items-center gap-1"
-                          title="从远程拉取覆盖本地文件"
-                        >
-                          <Download className="w-3 h-3" />
-                          拉取
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void openDiffModal(project.id, node.relPath)
-                          }}
-                          className="px-2.5 py-0.5 rounded-full bg-ios-card border border-ios-border text-ios-label text-[11px] font-medium hover:bg-ios-fill-strong inline-flex items-center gap-1"
-                          title="与本地文件对比差异 (Diff)"
-                        >
-                          <ArrowLeftRight className="w-3 h-3" />
-                          对比
-                        </button>
-                      </>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void openDiffModal(project.id, node.relPath)
+                        }}
+                        className="px-2.5 py-0.5 rounded-full bg-ios-card border border-ios-border text-ios-label text-[11px] font-medium hover:bg-ios-fill-strong inline-flex items-center gap-1"
+                        title="与本地文件对比差异 (Diff)"
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                        对比
+                      </button>
+                    )}
+                    {!node.ignored ? (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleAddIgnore(node)
+                        }}
+                        className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-orange"
+                        title="加入忽略规则（本地与远程同步生效）"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleRemoveIgnore(node)
+                        }}
+                        className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-green"
+                        title="取消忽略（从自定义忽略规则移除）"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
                     )}
                     <button
                       onClick={(e) => {

@@ -29,6 +29,9 @@ export function registerIpcHandlers(
   orchestrator.on('status-change', (status) => sendToRenderer('event:status-change', status))
   orchestrator.on('log', (entry) => sendToRenderer('event:log', entry))
   orchestrator.on('queue-update', (payload) => sendToRenderer('event:queue-update', payload))
+  orchestrator.on('download-progress', (payload) =>
+    sendToRenderer('event:download-progress', payload)
+  )
   orchestrator.on('local-changed', (payload) => sendToRenderer('event:local-changed', payload))
   orchestrator.on('remote-changed', (payload) => sendToRenderer('event:remote-changed', payload))
   orchestrator.on('projects-changed', (list) => sendToRenderer('event:projects-changed', list))
@@ -163,6 +166,9 @@ export function registerIpcHandlers(
   ipcMain.handle('files:download', (_e, projectId: string, relPath: string) =>
     orchestrator.downloadFile(projectId, relPath)
   )
+  ipcMain.handle('files:download-paths', (_e, projectId: string, relPaths: string[]) =>
+    orchestrator.downloadPaths(projectId, relPaths)
+  )
   ipcMain.handle(
     'files:create-local',
     (_e, projectId: string, relPath: string, initialContent?: string) =>
@@ -196,8 +202,14 @@ export function registerIpcHandlers(
   ipcMain.handle('files:scan-diff', (_e, projectId: string) =>
     orchestrator.scanFullSyncDiff(projectId)
   )
+  ipcMain.handle('files:scan-remote-diff', (_e, projectId: string) =>
+    orchestrator.scanRemoteSyncDiff(projectId)
+  )
   ipcMain.handle('files:add-ignore', (_e, projectId: string, pattern: string) =>
     orchestrator.addIgnorePattern(projectId, pattern)
+  )
+  ipcMain.handle('files:remove-ignore', (_e, projectId: string, pattern: string) =>
+    orchestrator.removeIgnorePattern(projectId, pattern)
   )
   ipcMain.handle('files:open-in-explorer', (_e, projectId: string, relPath: string) => {
     const project = orchestrator.listProjects().find((p) => p.id === projectId)
@@ -283,6 +295,9 @@ export function registerIpcHandlers(
   )
   ipcMain.handle('git:upload-changes', (_e, projectId: string) =>
     orchestrator.gitUploadChangesToSftp(projectId)
+  )
+  ipcMain.handle('git:upload-selected', (_e, projectId: string, relPaths: string[]) =>
+    orchestrator.gitUploadSelectedToSftp(projectId, relPaths)
   )
   ipcMain.handle('git:upload-commit', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitUploadCommitToSftp(projectId, commitHash)

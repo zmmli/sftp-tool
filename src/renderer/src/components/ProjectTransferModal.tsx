@@ -508,7 +508,11 @@ export const ProjectTransferModal: React.FC = () => {
                           <div className="min-w-0">
                             <div className="font-medium text-ios-label truncate">{proj.name}</div>
                             <div className="text-[11px] font-mono text-ios-secondary truncate">
-                              {(proj.sftp.protocol ?? 'sftp').toUpperCase()} · {proj.sftp.username}@{proj.sftp.host}:{proj.sftp.port} → {proj.remotePath}
+                              {(proj.sftp.protocol ?? 'sftp') === 'git'
+                                ? `纯 Git · ${proj.localPath}`
+                                : (proj.sftp.protocol ?? 'sftp') === 'smb'
+                                  ? `SMB · ${proj.remotePath}`
+                                  : `${(proj.sftp.protocol ?? 'sftp').toUpperCase()} · ${proj.sftp.username}@${proj.sftp.host}:${proj.sftp.port} → ${proj.remotePath}`}
                             </div>
                           </div>
                         </div>
@@ -799,7 +803,15 @@ export const ProjectTransferModal: React.FC = () => {
                                         新增
                                       </span>
                                     )}
-                                    {item.hasSecretInBundle ? (
+                                    {item.protocol === 'git' ? (
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-fill text-ios-secondary">
+                                        纯 Git
+                                      </span>
+                                    ) : item.protocol === 'smb' ? (
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-blue/12 text-ios-blue">
+                                        挂载盘
+                                      </span>
+                                    ) : item.hasSecretInBundle ? (
                                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-green/14 text-[#1e8e3e] dark:text-[#30d158] font-medium inline-flex items-center gap-0.5">
                                         <CheckCircle2 className="w-2.5 h-2.5" />
                                         含凭证
@@ -815,7 +827,11 @@ export const ProjectTransferModal: React.FC = () => {
                                     )}
                                   </div>
                                   <div className="text-[11px] font-mono text-ios-secondary truncate mt-0.5">
-                                    {item.protocol.toUpperCase()} · {item.username}@{item.host}:{item.port} → {item.remotePath}
+                                    {item.protocol === 'git'
+                                      ? `纯 Git · ${item.localPath || '待指定本地目录'}`
+                                      : item.protocol === 'smb'
+                                        ? `SMB · ${item.remotePath}`
+                                        : `${item.protocol.toUpperCase()} · ${item.username}@${item.host}:${item.port} → ${item.remotePath}`}
                                   </div>
                                 </div>
                               </label>

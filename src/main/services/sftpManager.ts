@@ -4,8 +4,9 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import SftpClient from 'ssh2-sftp-client'
-import { defaultPort, protocolLabel, sameLogin } from '../../shared/types'
+import { defaultPort, isRemoteSyncProtocol, protocolLabel, sameLogin } from '../../shared/types'
 import { FtpClient } from './ftpClient'
+import { SmbClient } from './smbClient'
 import type {
   ConnectionState,
   FileTreeNode,
@@ -13,16 +14,39 @@ import type {
   ProjectConfig,
   RemoteBrowseEntry,
   RemoteBrowseResult,
+  RemoteSyncDiffItem,
   SftpConnectionConfig
 } from '../../shared/types'
 import type { HostKeyStore } from './hostKeyStore'
 import type { IgnoreEngine } from './ignoreEngine'
-import { joinRemotePath, normalizeRemotePath, remoteDirname, resolveLocalPath } from './pathUtils'
+import {
+  joinRemotePath,
+  joinSmbPath,
+  normalizeRemotePath,
+  normalizeSmbPath,
+  remoteDirname,
+  resolveLocalPath,
+  smbDirname
+} from './pathUtils'
 
-type TransferClient = SftpClient | FtpClient
+type TransferClient = SftpClient | FtpClient | SmbClient
 
 function createClient(config: SftpConnectionConfig): TransferClient {
-  return config.protocol === 'ftp' ? new FtpClient() : new SftpClient()
+  if (config.protocol === 'ftp') return new FtpClient()
+  if (config.protocol === 'smb') return new SmbClient()
+  return new SftpClient()
+}
+
+function normalizeTargetPath(config: SftpConnectionConfig, targetPath: string): string {
+  return config.protocol === 'smb' ? normalizeSmbPath(targetPath) : normalizeRemotePath(targetPath)
+}
+
+function joinTargetPath(config: SftpConnectionConfig, basePath: string, relPath: string): string {
+  return config.protocol === 'smb' ? joinSmbPath(basePath, relPath) : joinRemotePath(basePath, relPath)
+}
+
+function targetDirname(config: SftpConnectionConfig, fullPath: string): string {
+  return config.protocol === 'smb' ? smbDirname(fullPath) : remoteDirname(fullPath)
 }
 
 interface SessionEntry {
@@ -64,16 +88,24 @@ export class SftpManager extends EventEmitter {
   }
 
   private enrichConnectError(sftp: SftpConnectionConfig, err: unknown): Error {
-    const mismatch = sftp.protocol !== 'ftp' && this.hostKeys?.consumeMismatchMessage(sftp.host, sftp.port || 22)
+    const mismatch =
+      (sftp.protocol ?? 'sftp') === 'sftp' &&
+      this.hostKeys?.consumeMismatchMessage(sftp.host, sftp.port || 22)
     if (mismatch) {
       return new Error(mismatch)
     }
     return err instanceof Error ? err : new Error(String(err))
   }
 
-  private async openClient(client: TransferClient, config: SftpConnectionConfig): Promise<void> {
+  private async openClient(
+    client: TransferClient,
+    config: SftpConnectionConfig,
+    remotePath?: string
+  ): Promise<void> {
     try {
-      if (client instanceof FtpClient) {
+      if (client instanceof SmbClient) {
+        await client.connect(remotePath ?? '')
+      } else if (client instanceof FtpClient) {
         await client.connect(config)
       } else {
         await client.connect(this.buildConnectOptions(config))
@@ -140,31 +172,34 @@ export class SftpManager extends EventEmitter {
     sftp: SftpConnectionConfig,
     remotePath: string
   ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
+    if (!isRemoteSyncProtocol(sftp.protocol)) {
+      return { ok: true, remoteExists: false, message: '纯 Git 项目无需远程连接。' }
+    }
     const client = createClient(sftp)
     try {
-      await this.openClient(client, sftp)
-      const normRemote = normalizeRemotePath(remotePath)
+      await this.openClient(client, sftp, remotePath)
+      const normRemote = normalizeTargetPath(sftp, remotePath)
       const exists = await client.exists(normRemote)
       if (!exists) {
         return {
           ok: true,
           remoteExists: false,
-          message: `连接成功，但远程目录 ${normRemote} 尚不存在（上传时可自动创建）。`
+          message: `连接成功，但目标目录 ${normRemote} 尚不存在（上传时可自动创建）。`
         }
       }
       if (exists !== 'd') {
         return {
           ok: false,
           remoteExists: true,
-          message: `远程路径 ${normRemote} 已存在但不是目录。`
+          message: `目标路径 ${normRemote} 已存在但不是目录。`
         }
       }
-      // Verify passive data connections as well as the FTP control channel.
-      if (client instanceof FtpClient) await client.list(normRemote)
+      // Verify passive data connections (FTP) or share readability (SMB).
+      if (client instanceof FtpClient || client instanceof SmbClient) await client.list(normRemote)
       return {
         ok: true,
         remoteExists: true,
-        message: `连接成功，远程目录 ${normRemote} 可正常访问。`
+        message: `${protocolLabel(sftp)} 可用，目标目录 ${normRemote} 可正常访问。`
       }
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) }
@@ -174,6 +209,9 @@ export class SftpManager extends EventEmitter {
   }
 
   public async connect(project: ProjectConfig): Promise<void> {
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目无需连接远程服务器')
+    }
     let session = this.sessions.get(project.id)
     const oldClient = session?.client
     if (session) {
@@ -211,7 +249,7 @@ export class SftpManager extends EventEmitter {
         currentSession.ensuredDirs.clear()
         currentSession.mkdirInFlight.clear()
 
-        await this.openClient(client, project.sftp)
+        await this.openClient(client, project.sftp, project.remotePath)
         if (currentSession.intentionalDisconnect) {
           await client.end()
           throw new Error('连接已取消')
@@ -330,8 +368,11 @@ export class SftpManager extends EventEmitter {
     }
   }
 
-  private async getOrCreateBrowseSession(sftp: SftpConnectionConfig): Promise<BrowseSessionEntry> {
-    const fp = this.computeBrowseFingerprint(sftp)
+  private async getOrCreateBrowseSession(
+    sftp: SftpConnectionConfig,
+    initialPath?: string
+  ): Promise<BrowseSessionEntry> {
+    const fp = this.computeBrowseFingerprint(sftp) + (sftp.protocol === 'smb' ? `|${normalizeSmbPath(initialPath ?? '')}` : '')
     if (this.browseSession && this.browseSession.fingerprint === fp) {
       if (this.browseSession.idleTimer) {
         clearTimeout(this.browseSession.idleTimer)
@@ -345,16 +386,16 @@ export class SftpManager extends EventEmitter {
     await this.closeBrowseSession()
 
     const client = createClient(sftp)
-    await this.openClient(client, sftp)
+    await this.openClient(client, sftp, initialPath)
 
-    let homePath = '/'
+    let homePath = sftp.protocol === 'smb' ? normalizeSmbPath(initialPath ?? '') || '/' : '/'
     try {
       const cwd = await client.cwd()
       if (cwd) {
-        homePath = normalizeRemotePath(cwd)
+        homePath = normalizeTargetPath(sftp, cwd)
       }
     } catch {
-      homePath = '/'
+      // keep fallback homePath
     }
 
     const entry: BrowseSessionEntry = {
@@ -382,16 +423,20 @@ export class SftpManager extends EventEmitter {
     targetPath?: string
   ): Promise<RemoteBrowseResult> {
     const run = async (): Promise<RemoteBrowseResult> => {
-      const session = await this.getOrCreateBrowseSession(sftp)
-      let desired = targetPath && targetPath.trim() ? normalizeRemotePath(targetPath) : session.homePath
+      const session = await this.getOrCreateBrowseSession(sftp, targetPath)
+      const desired =
+        targetPath && targetPath.trim()
+          ? normalizeTargetPath(sftp, targetPath)
+          : session.homePath
 
       // If requested path does not exist yet (e.g. default /var/www/app), walk up until an existing dir is found
       let resolved = desired
       for (let i = 0; i < 12; i++) {
         const exists = await session.client.exists(resolved)
         if (exists === 'd') break
-        if (resolved === '/') break
-        resolved = remoteDirname(resolved)
+        const parent = targetDirname(sftp, resolved)
+        if (resolved === '/' || parent === resolved) break
+        resolved = parent
       }
 
       const finalExists = await session.client.exists(resolved)
@@ -404,7 +449,7 @@ export class SftpManager extends EventEmitter {
         .filter((item) => item.name !== '.' && item.name !== '..')
         .map((item) => ({
           name: item.name,
-          fullPath: joinRemotePath(resolved, item.name),
+          fullPath: joinTargetPath(sftp, resolved, item.name),
           isDirectory: item.type === 'd',
           size: item.size,
           mtimeMs: item.modifyTime
@@ -432,9 +477,13 @@ export class SftpManager extends EventEmitter {
   }
 
   public async browseMkdir(sftp: SftpConnectionConfig, remoteDirPath: string): Promise<string> {
-    const norm = normalizeRemotePath(remoteDirPath)
+    const norm = normalizeTargetPath(sftp, remoteDirPath)
     const run = async (): Promise<string> => {
-      const session = await this.getOrCreateBrowseSession(sftp)
+      const parent = targetDirname(sftp, norm)
+      const session = await this.getOrCreateBrowseSession(
+        sftp,
+        sftp.protocol === 'smb' ? parent : undefined
+      )
       const exists = await session.client.exists(norm)
       if (!exists) {
         await session.client.mkdir(norm, true)
@@ -471,8 +520,12 @@ export class SftpManager extends EventEmitter {
   }
 
   private async ensureSessionDir(session: SessionEntry, remoteDir: string): Promise<void> {
-    const norm = normalizeRemotePath(remoteDir)
-    if (norm === '/' || session.ensuredDirs.has(norm)) return
+    const norm = normalizeTargetPath(session.project.sftp, remoteDir)
+    const isRoot =
+      norm === '/' ||
+      /^[a-zA-Z]:\\$/.test(norm) ||
+      /^\\\\[^\\]+\\[^\\]+\\?$/.test(norm)
+    if (isRoot || session.ensuredDirs.has(norm)) return
 
     const existingPromise = session.mkdirInFlight.get(norm)
     if (existingPromise) {
@@ -505,8 +558,8 @@ export class SftpManager extends EventEmitter {
   ): Promise<{ size: number; durationMs: number; remoteFullPath: string }> {
     const startedAt = Date.now()
     const session = await this.getConnectedClient(project)
-    const remoteFullPath = joinRemotePath(project.remotePath, relPath)
-    const parentDir = remoteDirname(remoteFullPath)
+    const remoteFullPath = joinTargetPath(project.sftp, project.remotePath, relPath)
+    const parentDir = targetDirname(project.sftp, remoteFullPath)
 
     const stat = await fsp.stat(localFullPath)
     await this.ensureSessionDir(session, parentDir)
@@ -525,7 +578,7 @@ export class SftpManager extends EventEmitter {
   ): Promise<{ localFullPath: string; size: number; durationMs: number }> {
     const startedAt = Date.now()
     const session = await this.getConnectedClient(project)
-    const remoteFullPath = joinRemotePath(project.remotePath, relPath)
+    const remoteFullPath = joinTargetPath(project.sftp, project.remotePath, relPath)
     const localFullPath = resolveLocalPath(project.localPath, relPath)
 
     await fsp.mkdir(path.dirname(localFullPath), { recursive: true })
@@ -545,9 +598,9 @@ export class SftpManager extends EventEmitter {
     isDirectory = false
   ): Promise<boolean> {
     const session = await this.getConnectedClient(project)
-    const remoteFullPath = joinRemotePath(project.remotePath, relPath)
-    if (remoteFullPath === normalizeRemotePath(project.remotePath)) {
-      throw new Error('不能删除项目的远程根目录')
+    const remoteFullPath = joinTargetPath(project.sftp, project.remotePath, relPath)
+    if (remoteFullPath === normalizeTargetPath(project.sftp, project.remotePath)) {
+      throw new Error('不能删除项目的目标根目录')
     }
     const exists = await session.client.exists(remoteFullPath)
     if (!exists) return false
@@ -562,7 +615,7 @@ export class SftpManager extends EventEmitter {
   }
 
   public async mkdirRemote(project: ProjectConfig, relDir: string): Promise<string> {
-    const remoteFullPath = joinRemotePath(project.remotePath, relDir)
+    const remoteFullPath = joinTargetPath(project.sftp, project.remotePath, relDir)
     await this.ensureRemoteDir(project, remoteFullPath)
     return remoteFullPath
   }
@@ -573,15 +626,19 @@ export class SftpManager extends EventEmitter {
     newRelPath: string
   ): Promise<void> {
     const session = await this.getConnectedClient(project)
-    const from = joinRemotePath(project.remotePath, oldRelPath)
-    const to = joinRemotePath(project.remotePath, newRelPath)
+    const from = joinTargetPath(project.sftp, project.remotePath, oldRelPath)
+    const to = joinTargetPath(project.sftp, project.remotePath, newRelPath)
     await session.client.rename(from, to)
     session.ensuredDirs.clear()
   }
 
-  public async listRemoteDir(project: ProjectConfig, relDir = ''): Promise<FileTreeNode[]> {
+  public async listRemoteDir(
+    project: ProjectConfig,
+    relDir = '',
+    ignoreEngine?: IgnoreEngine
+  ): Promise<FileTreeNode[]> {
     const session = await this.getConnectedClient(project)
-    const targetRemoteDir = joinRemotePath(project.remotePath, relDir)
+    const targetRemoteDir = joinTargetPath(project.sftp, project.remotePath, relDir)
     const exists = await session.client.exists(targetRemoteDir)
     if (!exists) {
       return []
@@ -593,13 +650,17 @@ export class SftpManager extends EventEmitter {
       .filter((item) => item.name !== '.' && item.name !== '..')
       .map((item) => {
         const relPath = cleanRelDir ? `${cleanRelDir}/${item.name}` : item.name
+        const isDirectory = item.type === 'd'
+        const ignored = ignoreEngine ? ignoreEngine.isIgnored(relPath, isDirectory) : false
         return {
           name: item.name,
           relPath,
-          fullPath: joinRemotePath(project.remotePath, relPath),
-          isDirectory: item.type === 'd',
+          fullPath: joinTargetPath(project.sftp, project.remotePath, relPath),
+          isDirectory,
           size: item.size,
-          mtimeMs: item.modifyTime
+          mtimeMs: item.modifyTime,
+          ignored,
+          syncBadge: ignored ? 'ignored' : undefined
         }
       })
 
@@ -611,13 +672,61 @@ export class SftpManager extends EventEmitter {
     return nodes
   }
 
+  /**
+   * Recursively collect all non-ignored remote file relative paths under relTarget.
+   */
+  public async collectRemoteFilesRecursive(
+    project: ProjectConfig,
+    relTarget: string,
+    ignoreEngine: IgnoreEngine
+  ): Promise<{ files: string[]; skippedCount: number }> {
+    const session = await this.getConnectedClient(project)
+    const cleanRel = relTarget.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const targetFull = joinTargetPath(project.sftp, project.remotePath, cleanRel)
+    const exists = await session.client.exists(targetFull)
+    if (!exists) {
+      return { files: [], skippedCount: 0 }
+    }
+    if (exists !== 'd') {
+      if (cleanRel && ignoreEngine.isIgnored(cleanRel, false)) {
+        return { files: [], skippedCount: 1 }
+      }
+      return { files: cleanRel ? [cleanRel] : [], skippedCount: 0 }
+    }
+
+    const files: string[] = []
+    let skippedCount = 0
+
+    const walk = async (relDir: string): Promise<void> => {
+      const remoteDir = joinTargetPath(project.sftp, project.remotePath, relDir)
+      const list = await session.client.list(remoteDir)
+      for (const item of list) {
+        if (item.name === '.' || item.name === '..') continue
+        const relPath = relDir ? `${relDir}/${item.name}` : item.name
+        const isDir = item.type === 'd'
+        if (ignoreEngine.isIgnored(relPath, isDir)) {
+          skippedCount += 1
+          continue
+        }
+        if (isDir) {
+          await walk(relPath)
+        } else {
+          files.push(relPath)
+        }
+      }
+    }
+
+    await walk(cleanRel)
+    return { files, skippedCount }
+  }
+
   public async readRemoteFile(
     project: ProjectConfig,
     relPath: string,
     maxBytes: number
   ): Promise<RemoteFileReadResult> {
     const session = await this.getConnectedClient(project)
-    const remoteFullPath = joinRemotePath(project.remotePath, relPath)
+    const remoteFullPath = joinTargetPath(project.sftp, project.remotePath, relPath)
     const { client } = session
     if (!(client instanceof FtpClient)) {
       const exists = await client.exists(remoteFullPath)
@@ -636,9 +745,10 @@ export class SftpManager extends EventEmitter {
         mtimeMs
       }
     }
-    const content = client instanceof FtpClient
-      ? await client.readBuffer(remoteFullPath, maxBytes)
-      : await client.get(remoteFullPath)
+    const content =
+      client instanceof FtpClient || client instanceof SmbClient
+        ? await client.readBuffer(remoteFullPath, maxBytes)
+        : await client.get(remoteFullPath)
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content))
     return {
       exists: true,
@@ -666,7 +776,7 @@ export class SftpManager extends EventEmitter {
         return remoteDirCache.get(relDir)!
       }
       const map = new Map<string, { size: number; modifyTime: number; isDir: boolean }>()
-      const remoteDirPath = joinRemotePath(project.remotePath, relDir)
+      const remoteDirPath = joinTargetPath(project.sftp, project.remotePath, relDir)
       try {
         const exists = await session.client.exists(remoteDirPath)
         if (exists === 'd') {
@@ -706,7 +816,7 @@ export class SftpManager extends EventEmitter {
             remoteInfo && !remoteInfo.isDir && !remoteInfo.modifyTime &&
             remoteInfo.size === localStat.size && session.client instanceof FtpClient
           ) {
-            const remotePath = joinRemotePath(project.remotePath, relPath)
+            const remotePath = joinTargetPath(project.sftp, project.remotePath, relPath)
             remoteInfo.modifyTime = await session.client.lastModified(remotePath)
           }
           if (!remoteInfo || remoteInfo.isDir) {
@@ -731,6 +841,80 @@ export class SftpManager extends EventEmitter {
     }
 
     await walkLocal(project.localPath, '')
+    return diffItems
+  }
+
+  /**
+   * Compare all non-ignored remote files against local files by existence & size/mtime
+   * for manual "Reverse Sync Preview" (Remote / SMB -> Local).
+   */
+  public async scanRemoteSyncDiff(
+    project: ProjectConfig,
+    ignoreEngine: IgnoreEngine
+  ): Promise<RemoteSyncDiffItem[]> {
+    const session = await this.getConnectedClient(project)
+    const diffItems: RemoteSyncDiffItem[] = []
+
+    const walkRemote = async (relDir: string): Promise<void> => {
+      const remoteDirPath = joinTargetPath(project.sftp, project.remotePath, relDir)
+      const exists = await session.client.exists(remoteDirPath)
+      if (exists !== 'd') return
+
+      const list = await session.client.list(remoteDirPath)
+      for (const item of list) {
+        if (item.name === '.' || item.name === '..') continue
+        const relPath = relDir ? `${relDir}/${item.name}` : item.name
+        const isDir = item.type === 'd'
+        if (ignoreEngine.isIgnored(relPath, isDir)) continue
+
+        if (isDir) {
+          await walkRemote(relPath)
+          continue
+        }
+
+        const localFullPath = resolveLocalPath(project.localPath, relPath)
+        let localStat: import('fs').Stats | null = null
+        try {
+          const st = await fsp.stat(localFullPath)
+          if (st.isFile()) localStat = st
+        } catch {
+          localStat = null
+        }
+
+        if (!localStat) {
+          diffItems.push({
+            relPath,
+            remoteSize: item.size,
+            reason: 'new'
+          })
+          continue
+        }
+
+        let remoteMtime = item.modifyTime
+        if (
+          !remoteMtime &&
+          item.size === localStat.size &&
+          session.client instanceof FtpClient
+        ) {
+          const remoteFilePath = joinTargetPath(project.sftp, project.remotePath, relPath)
+          remoteMtime = await session.client.lastModified(remoteFilePath)
+        }
+
+        if (
+          item.size !== localStat.size ||
+          remoteMtime - localStat.mtimeMs > 2000
+        ) {
+          diffItems.push({
+            relPath,
+            remoteSize: item.size,
+            localSize: localStat.size,
+            reason: 'modified'
+          })
+        }
+      }
+    }
+
+    await walkRemote('')
     return diffItems
   }
 }

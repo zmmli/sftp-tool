@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CheckSquare,
   Clock,
   CloudDownload,
   CloudUpload,
@@ -21,14 +22,16 @@ import {
   Upload,
   UploadCloud
 } from 'lucide-react'
-import type {
-  GitBranchInfo,
-  GitChangeItem,
-  GitCommitFile,
-  GitCommitSummary,
-  GitDiffResult,
-  ProjectConfig,
-  ProjectRuntimeStatus
+import {
+  isRemoteSyncProtocol,
+  protocolLabel,
+  type GitBranchInfo,
+  type GitChangeItem,
+  type GitCommitFile,
+  type GitCommitSummary,
+  type GitDiffResult,
+  type ProjectConfig,
+  type ProjectRuntimeStatus
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SideBySideDiffViewer } from './DiffViewer'
@@ -71,11 +74,17 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   } = useAppStore()
 
   const gitStatus = gitStatusByProject[project.id]
-  const isConnected = status?.connectionState === 'connected'
+  const isRemoteSync = isRemoteSyncProtocol(project.sftp.protocol)
+  const isConnected = isRemoteSync && status?.connectionState === 'connected'
 
   const [leftTab, setLeftTab] = useState<'changes' | 'history'>('changes')
   const [loadingStatus, setLoadingStatus] = useState(false)
   const [busyOp, setBusyOp] = useState<string | null>(null)
+
+  // Multi-select upload state
+  const [multiSelectMode, setMultiSelectMode] = useState(false)
+  const [selectedUploadPaths, setSelectedUploadPaths] = useState<Set<string>>(new Set())
+  const [selectedCommitPaths, setSelectedCommitPaths] = useState<Set<string>>(new Set())
 
   // Branch popover
   const [branchMenuOpen, setBranchMenuOpen] = useState(false)
@@ -128,6 +137,9 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     setDiffResult(null)
     setExpandedCommit(null)
     setCommitFilesMap({})
+    setMultiSelectMode(false)
+    setSelectedUploadPaths(new Set())
+    setSelectedCommitPaths(new Set())
     void reloadAll()
   }, [project.id, reloadAll])
 
@@ -328,14 +340,37 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     }
   }
 
+  const toggleUploadPath = (relPath: string) => {
+    setSelectedUploadPaths((prev) => {
+      const next = new Set(prev)
+      if (next.has(relPath)) next.delete(relPath)
+      else next.add(relPath)
+      return next
+    })
+  }
+
+  const toggleCommitUploadPath = (relPath: string) => {
+    setSelectedCommitPaths((prev) => {
+      const next = new Set(prev)
+      if (next.has(relPath)) next.delete(relPath)
+      else next.add(relPath)
+      return next
+    })
+  }
+
   const handleUploadGitChanges = async () => {
     setBusyOp('sftp-git')
     try {
-      const res = await window.sftpApi.gitUploadChangesToSftp(project.id)
+      const res = multiSelectMode
+        ? await window.sftpApi.gitUploadSelectedToSftp(project.id, Array.from(selectedUploadPaths))
+        : await window.sftpApi.gitUploadChangesToSftp(project.id)
       if (res.queuedCount === 0) {
-        showToast('info', '没有可上传的 Git 变更文件')
+        showToast('info', multiSelectMode ? '请先勾选要上传的文件' : '没有可上传的 Git 变更文件')
       } else {
-        showToast('success', `已将 ${res.queuedCount} 个 Git 变更文件加入上传队列`)
+        showToast(
+          'success',
+          `已将 ${res.queuedCount} 个${multiSelectMode ? '选中' : ' Git 变更'}文件加入上传队列`
+        )
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -357,9 +392,11 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     const hash = commit.hash
     if (expandedCommit === hash) {
       setExpandedCommit(null)
+      setSelectedCommitPaths(new Set())
       return
     }
     setExpandedCommit(hash)
+    setSelectedCommitPaths(new Set())
     let files = commitFilesMap[hash]
     if (!files) {
       try {
@@ -386,11 +423,19 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   const handleUploadCommit = async (hash: string) => {
     setBusyOp(`commit-sftp-${hash}`)
     try {
-      const res = await window.sftpApi.gitUploadCommitToSftp(project.id, hash)
+      const res =
+        multiSelectMode && selectedCommitPaths.size > 0
+          ? await window.sftpApi.gitUploadSelectedToSftp(project.id, Array.from(selectedCommitPaths))
+          : await window.sftpApi.gitUploadCommitToSftp(project.id, hash)
       if (res.queuedCount === 0) {
         showToast('info', '该次提交中暂无存在于本地的可上传文件')
       } else {
-        showToast('success', `已将提交 ${hash.slice(0, 7)} 的 ${res.queuedCount} 个文件加入上传队列`)
+        showToast(
+          'success',
+          `已将提交 ${hash.slice(0, 7)} 的 ${res.queuedCount} 个${
+            multiSelectMode && selectedCommitPaths.size > 0 ? '选中' : ''
+          }文件加入上传队列`
+        )
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -434,6 +479,18 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   const stagedList = gitStatus?.staged ?? []
   const unstagedList = gitStatus?.unstaged ?? []
   const hasAnyChanges = stagedList.length > 0 || unstagedList.length > 0
+  const uploadablePaths = Array.from(
+    new Set([...stagedList, ...unstagedList].filter((i) => !i.deleted).map((i) => i.path))
+  )
+  const validSelectedUploadCount = uploadablePaths.filter((p) => selectedUploadPaths.has(p)).length
+  const expandedCommitFiles = expandedCommit ? (commitFilesMap[expandedCommit] ?? []) : []
+  const uploadableCommitPaths = expandedCommitFiles
+    .filter((f) => f.status !== 'D')
+    .map((f) => f.path)
+  const validSelectedCommitCount = uploadableCommitPaths.filter((p) =>
+    selectedCommitPaths.has(p)
+  ).length
+  const isHistoryTab = leftTab === 'history'
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-3">
@@ -578,20 +635,90 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
           </button>
         </div>
 
-        {/* Upload Git changes */}
-        <button
-          onClick={() => void handleUploadGitChanges()}
-          disabled={!hasAnyChanges || busyOp === 'sftp-git'}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
-          title="仅将当前 Git 修改和新增的文件快速推送到远程服务器"
-        >
-          {busyOp === 'sftp-git' ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <UploadCloud className="w-3.5 h-3.5" />
-          )}
-          上传 Git 变更到服务器 ({gitStatus?.totalChanges ?? 0})
-        </button>
+        {/* Upload Git changes or expanded commit (with multi-select toggle synced to current tab) */}
+        {isRemoteSync && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => {
+                setMultiSelectMode((prev) => {
+                  const next = !prev
+                  if (next) {
+                    if (!isHistoryTab && selectedUploadPaths.size === 0) {
+                      setSelectedUploadPaths(new Set(uploadablePaths))
+                    } else if (isHistoryTab && selectedCommitPaths.size === 0 && expandedCommit) {
+                      setSelectedCommitPaths(new Set(uploadableCommitPaths))
+                    }
+                  }
+                  return next
+                })
+              }}
+              disabled={isHistoryTab ? uploadableCommitPaths.length === 0 : !hasAnyChanges}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium transition disabled:opacity-35 disabled:cursor-not-allowed ${
+                multiSelectMode
+                  ? 'bg-ios-blue/15 text-ios-blue ring-1 ring-ios-blue/35'
+                  : 'bg-ios-fill hover:bg-ios-fill-strong text-ios-label'
+              }`}
+              title="切换多选模式，选择性上传部分文件"
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              多选
+            </button>
+            {isHistoryTab ? (
+              <button
+                onClick={() => expandedCommit && void handleUploadCommit(expandedCommit)}
+                disabled={
+                  !expandedCommit ||
+                  uploadableCommitPaths.length === 0 ||
+                  busyOp === `commit-sftp-${expandedCommit}` ||
+                  (multiSelectMode && validSelectedCommitCount === 0)
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
+                title={
+                  expandedCommit
+                    ? multiSelectMode
+                      ? `仅上传当前展开提交中勾选的 ${validSelectedCommitCount} 个文件`
+                      : `上传当前展开提交 ${expandedCommit.slice(0, 7)} 的改动文件`
+                    : '请先在左侧展开一条提交记录'
+                }
+              >
+                {expandedCommit && busyOp === `commit-sftp-${expandedCommit}` ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <UploadCloud className="w-3.5 h-3.5" />
+                )}
+                {!expandedCommit
+                  ? '展开提交以上传'
+                  : multiSelectMode
+                    ? `上传选中提交文件 (${validSelectedCommitCount})`
+                    : `上传提交到 ${protocolLabel(project.sftp)} (${uploadableCommitPaths.length})`}
+              </button>
+            ) : (
+              <button
+                onClick={() => void handleUploadGitChanges()}
+                disabled={
+                  !hasAnyChanges ||
+                  busyOp === 'sftp-git' ||
+                  (multiSelectMode && validSelectedUploadCount === 0)
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
+                title={
+                  multiSelectMode
+                    ? `仅上传勾选的 ${validSelectedUploadCount} 个文件到 ${protocolLabel(project.sftp)}`
+                    : `将当前 Git 修改和新增的文件快速推送到 ${protocolLabel(project.sftp)}`
+                }
+              >
+                {busyOp === 'sftp-git' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <UploadCloud className="w-3.5 h-3.5" />
+                )}
+                {multiSelectMode
+                  ? `上传选中到 ${protocolLabel(project.sftp)} (${validSelectedUploadCount})`
+                  : `上传 Git 变更到 ${protocolLabel(project.sftp)} (${gitStatus?.totalChanges ?? 0})`}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Two-Column Apple Card Workspace */}
@@ -638,6 +765,29 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                   </div>
                 ) : (
                   <>
+                    {isRemoteSync && multiSelectMode && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-ios-blue/10 border border-ios-blue/20 flex items-center justify-between text-[11px]">
+                        <span className="text-ios-blue font-medium">
+                          已勾选 {validSelectedUploadCount} / {uploadablePaths.length} 个可上传文件
+                        </span>
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedUploadPaths(new Set(uploadablePaths))}
+                            className="text-ios-blue hover:underline font-medium"
+                          >
+                            全选
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedUploadPaths(new Set())}
+                            className="text-ios-secondary hover:underline"
+                          >
+                            清空
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {/* Staged Section */}
                     {stagedList.length > 0 && (
                       <div className="space-y-1">
@@ -672,6 +822,17 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {isRemoteSync && multiSelectMode && (
+                                    <input
+                                      type="checkbox"
+                                      disabled={item.deleted}
+                                      checked={!item.deleted && selectedUploadPaths.has(item.path)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={() => toggleUploadPath(item.path)}
+                                      className="rounded accent-[#007aff] shrink-0 disabled:opacity-30"
+                                      title={item.deleted ? '已删除的文件无法上传' : '勾选以上传'}
+                                    />
+                                  )}
                                   <span
                                     className={`w-5 h-5 rounded-md text-[10px] font-bold font-mono flex items-center justify-center shrink-0 ${badge.cls}`}
                                   >
@@ -680,14 +841,14 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                   <span className="truncate font-mono">{item.path}</span>
                                 </div>
                                 <div className="hidden group-hover:flex items-center gap-1 shrink-0">
-                                  {!item.deleted && (
+                                  {isRemoteSync && !item.deleted && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void handleUploadSingleFile(item.path)
                                       }}
                                       className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
-                                      title="上传此文件到服务器"
+                                      title={`上传此文件到 ${protocolLabel(project.sftp)}`}
                                     >
                                       <Upload className="w-3.5 h-3.5" />
                                     </button>
@@ -744,6 +905,17 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {isRemoteSync && multiSelectMode && (
+                                    <input
+                                      type="checkbox"
+                                      disabled={item.deleted}
+                                      checked={!item.deleted && selectedUploadPaths.has(item.path)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={() => toggleUploadPath(item.path)}
+                                      className="rounded accent-[#007aff] shrink-0 disabled:opacity-30"
+                                      title={item.deleted ? '已删除的文件无法上传' : '勾选以上传'}
+                                    />
+                                  )}
                                   <span
                                     className={`w-5 h-5 rounded-md text-[10px] font-bold font-mono flex items-center justify-center shrink-0 ${badge.cls}`}
                                   >
@@ -752,14 +924,14 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                   <span className="truncate font-mono">{item.path}</span>
                                 </div>
                                 <div className="hidden group-hover:flex items-center gap-1 shrink-0">
-                                  {!item.deleted && (
+                                  {isRemoteSync && !item.deleted && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void handleUploadSingleFile(item.path)
                                       }}
                                       className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
-                                      title="上传此文件到服务器"
+                                      title={`上传此文件到 ${protocolLabel(project.sftp)}`}
                                     >
                                       <Upload className="w-3.5 h-3.5" />
                                     </button>
@@ -925,22 +1097,51 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
 
                       {expanded && (
                         <div className="px-3 pb-2.5 pt-1.5 border-t border-ios-border bg-ios-card space-y-2">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] text-ios-secondary">
                               改动文件 ({files.length})
                             </span>
-                            <button
-                              onClick={() => void handleUploadCommit(c.hash)}
-                              disabled={busyOp === `commit-sftp-${c.hash}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-[11px] font-medium transition"
-                            >
-                              {busyOp === `commit-sftp-${c.hash}` ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <UploadCloud className="w-3 h-3" />
-                              )}
-                              上传本次提交文件到服务器
-                            </button>
+                            {isRemoteSync && (
+                              <div className="flex items-center gap-2">
+                                {multiSelectMode && (
+                                  <div className="flex items-center gap-1.5 text-[10px]">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedCommitPaths(new Set(uploadableCommitPaths))
+                                      }
+                                      className="text-ios-blue hover:underline font-medium"
+                                    >
+                                      全选
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedCommitPaths(new Set())}
+                                      className="text-ios-secondary hover:underline"
+                                    >
+                                      清空
+                                    </button>
+                                  </div>
+                                )}
+                                <button
+                                  onClick={() => void handleUploadCommit(c.hash)}
+                                  disabled={
+                                    busyOp === `commit-sftp-${c.hash}` ||
+                                    (multiSelectMode && validSelectedCommitCount === 0)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-[11px] font-medium disabled:opacity-40 transition"
+                                >
+                                  {busyOp === `commit-sftp-${c.hash}` ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <UploadCloud className="w-3 h-3" />
+                                  )}
+                                  {multiSelectMode
+                                    ? `上传选中 (${validSelectedCommitCount})`
+                                    : `上传本次提交文件`}
+                                </button>
+                              </div>
+                            )}
                           </div>
                           <div className="space-y-0.5 max-h-48 overflow-y-auto">
                             {files.map((f) => {
@@ -971,6 +1172,16 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                     f.oldPath ? `${f.oldPath} → ${f.path}（点击查看该次提交差异）` : `${f.path}（点击查看该次提交差异）`
                                   }
                                 >
+                                  {isRemoteSync && multiSelectMode && (
+                                    <input
+                                      type="checkbox"
+                                      disabled={f.status === 'D'}
+                                      checked={f.status !== 'D' && selectedCommitPaths.has(f.path)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={() => toggleCommitUploadPath(f.path)}
+                                      className="rounded accent-[#007aff] shrink-0 disabled:opacity-30"
+                                    />
+                                  )}
                                   <span
                                     className={`w-4 text-center font-bold shrink-0 ${
                                       f.status === 'A'
@@ -1042,14 +1253,16 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                       对比远程
                     </button>
                   )}
-                  <button
-                    onClick={() => void handleUploadSingleFile(selectedFile.path)}
-                    disabled={!isConnected}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-[11px] font-medium disabled:opacity-35 transition"
-                  >
-                    <Upload className="w-3 h-3" />
-                    上传
-                  </button>
+                  {isRemoteSync && (
+                    <button
+                      onClick={() => void handleUploadSingleFile(selectedFile.path)}
+                      disabled={!isConnected}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-[11px] font-medium disabled:opacity-35 transition"
+                    >
+                      <Upload className="w-3 h-3" />
+                      上传
+                    </button>
+                  )}
                 </div>
               </div>
 

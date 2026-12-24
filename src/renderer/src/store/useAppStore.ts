@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AppSettings,
+  DownloadProgressPayload,
   FileDiffResult,
   FileSyncBadge,
   FullSyncDiffItem,
@@ -9,6 +10,7 @@ import type {
   ProjectInput,
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
+  RemoteSyncDiffItem,
   SyncLogEntry,
   UpdateState
 } from '@shared/types'
@@ -28,6 +30,7 @@ interface AppStore {
   logsByProject: Record<string, SyncLogEntry[]>
   queueByProject: Record<string, QueueTaskSnapshot[]>
   badgesByProject: Record<string, Record<string, FileSyncBadge>>
+  downloadProgressByProject: Record<string, DownloadProgressPayload | null>
   localRefreshTick: number
   remoteRefreshTick: number
   activeView: 'files' | 'editor' | 'git' | 'terminal'
@@ -53,8 +56,10 @@ interface AppStore {
   }
   fullSyncModal: {
     open: boolean
+    direction: 'upload' | 'download'
     loading: boolean
     items: FullSyncDiffItem[]
+    remoteItems: RemoteSyncDiffItem[]
     error?: string
   }
   toast: ToastMessage | null
@@ -78,7 +83,7 @@ interface AppStore {
   resolveBurst: (projectId: string, decision: 'continue' | 'discard') => Promise<void>
   openDiffModal: (projectId: string, relPath: string) => Promise<void>
   closeDiffModal: () => void
-  openFullSyncModal: (projectId: string) => Promise<void>
+  openFullSyncModal: (projectId: string, direction?: 'upload' | 'download') => Promise<void>
   closeFullSyncModal: () => void
   clearLogs: (projectId: string) => Promise<void>
   retryFailed: (projectId: string, taskId?: string) => Promise<void>
@@ -116,6 +121,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   logsByProject: {},
   queueByProject: {},
   badgesByProject: {},
+  downloadProgressByProject: {},
   localRefreshTick: 0,
   remoteRefreshTick: 0,
   activeView: 'files',
@@ -139,8 +145,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   fullSyncModal: {
     open: false,
+    direction: 'upload',
     loading: false,
-    items: []
+    items: [],
+    remoteItems: []
   },
   toast: null,
 
@@ -238,6 +246,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
           badgesByProject: { ...s.badgesByProject, [projectId]: badges }
         }))
       }),
+      api.onDownloadProgress((payload) => {
+        set((s) => ({
+          downloadProgressByProject: {
+            ...s.downloadProgressByProject,
+            [payload.projectId]: payload.total > 0 && payload.done >= payload.total ? null : payload
+          }
+        }))
+      }),
       api.onLocalChanged(({ projectId }) => {
         if (get().selectedProjectId === projectId) {
           set((s) => ({ localRefreshTick: s.localRefreshTick + 1 }))
@@ -275,7 +291,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   selectProject: async (projectId) => {
-    set({ selectedProjectId: projectId })
+    if (projectId) {
+      const proj = get().projects.find((p) => p.id === projectId)
+      const isGitOnly = proj?.sftp.protocol === 'git'
+      set((s) => ({
+        selectedProjectId: projectId,
+        activeView: isGitOnly && (s.activeView === 'files' || s.activeView === 'terminal')
+          ? 'git'
+          : s.activeView
+      }))
+    }
     const api = window.sftpApi
     const [logs, queue, badges] = await Promise.all([
       api.getLogs(projectId),
@@ -336,7 +361,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         statuses: { ...s.statuses, [projectId]: status },
         remoteRefreshTick: s.remoteRefreshTick + 1
       }))
-      get().showToast('success', '服务器连接成功')
+      get().showToast('success', '连接成功')
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       get().showToast('error', `连接失败: ${msg}`)
@@ -348,7 +373,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((s) => ({
       statuses: { ...s.statuses, [projectId]: status }
     }))
-    get().showToast('info', '已断开服务器连接')
+    get().showToast('info', '已断开连接')
   },
 
   toggleWatch: async (projectId, enabled) => {
@@ -394,26 +419,65 @@ export const useAppStore = create<AppStore>((set, get) => ({
       diffModal: { open: false, loading: false, relPath: '', result: null }
     }),
 
-  openFullSyncModal: async (projectId) => {
+  openFullSyncModal: async (projectId, direction = 'upload') => {
     set({
-      fullSyncModal: { open: true, loading: true, items: [], error: undefined }
+      fullSyncModal: {
+        open: true,
+        direction,
+        loading: true,
+        items: [],
+        remoteItems: [],
+        error: undefined
+      }
     })
     try {
-      const items = await window.sftpApi.scanFullSyncDiff(projectId)
-      set({
-        fullSyncModal: { open: true, loading: false, items }
-      })
+      if (direction === 'download') {
+        const remoteItems = await window.sftpApi.scanRemoteSyncDiff(projectId)
+        set({
+          fullSyncModal: {
+            open: true,
+            direction,
+            loading: false,
+            items: [],
+            remoteItems
+          }
+        })
+      } else {
+        const items = await window.sftpApi.scanFullSyncDiff(projectId)
+        set({
+          fullSyncModal: {
+            open: true,
+            direction,
+            loading: false,
+            items,
+            remoteItems: []
+          }
+        })
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       set({
-        fullSyncModal: { open: true, loading: false, items: [], error: msg }
+        fullSyncModal: {
+          open: true,
+          direction,
+          loading: false,
+          items: [],
+          remoteItems: [],
+          error: msg
+        }
       })
     }
   },
 
   closeFullSyncModal: () =>
     set({
-      fullSyncModal: { open: false, loading: false, items: [] }
+      fullSyncModal: {
+        open: false,
+        direction: 'upload',
+        loading: false,
+        items: [],
+        remoteItems: []
+      }
     }),
 
   clearLogs: async (projectId) => {

@@ -256,6 +256,12 @@ export class TrayManager {
       projects.length === 0
         ? [{ label: '暂无项目', enabled: false }]
         : projects.map((proj) => {
+            if (proj.sftp.protocol === 'git') {
+              return {
+                label: `${proj.name} [纯 Git]`,
+                enabled: false
+              }
+            }
             const st = statuses[proj.id]
             const watching = st?.watching ?? false
             const statusTag =

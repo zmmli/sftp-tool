@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
   CopyMarkdownImageRequest,
+  DownloadPathsResult,
+  DownloadProgressPayload,
   FileDiffResult,
   FileSyncBadge,
   FileTreeNode,
@@ -24,6 +26,7 @@ import type {
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
   RemoteBrowseResult,
+  RemoteSyncDiffItem,
   SavedMarkdownImageResult,
   SaveMarkdownImageRequest,
   SftpConnectionConfig,
@@ -115,6 +118,8 @@ export const api = {
     ipcRenderer.invoke('files:upload-now', projectId, relPath),
   downloadFile: (projectId: string, relPath: string): Promise<void> =>
     ipcRenderer.invoke('files:download', projectId, relPath),
+  downloadPaths: (projectId: string, relPaths: string[]): Promise<DownloadPathsResult> =>
+    ipcRenderer.invoke('files:download-paths', projectId, relPaths),
   createLocalFile: (
     projectId: string,
     relPath: string,
@@ -136,8 +141,15 @@ export const api = {
     ipcRenderer.invoke('files:compare', projectId, relPath),
   scanFullSyncDiff: (projectId: string): Promise<FullSyncDiffItem[]> =>
     ipcRenderer.invoke('files:scan-diff', projectId),
+  scanRemoteSyncDiff: (projectId: string): Promise<RemoteSyncDiffItem[]> =>
+    ipcRenderer.invoke('files:scan-remote-diff', projectId),
   addIgnorePattern: (projectId: string, pattern: string): Promise<ProjectConfig> =>
     ipcRenderer.invoke('files:add-ignore', projectId, pattern),
+  removeIgnorePattern: (
+    projectId: string,
+    pattern: string
+  ): Promise<{ project: ProjectConfig; removed: boolean }> =>
+    ipcRenderer.invoke('files:remove-ignore', projectId, pattern),
   openInExplorer: (projectId: string, relPath: string): Promise<void> =>
     ipcRenderer.invoke('files:open-in-explorer', projectId, relPath),
 
@@ -221,6 +233,11 @@ export const api = {
     ipcRenderer.invoke('git:diff', projectId, relPath, staged),
   gitUploadChangesToSftp: (projectId: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-changes', projectId),
+  gitUploadSelectedToSftp: (
+    projectId: string,
+    relPaths: string[]
+  ): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('git:upload-selected', projectId, relPaths),
   gitUploadCommitToSftp: (projectId: string, commitHash: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-commit', projectId, commitHash),
 
@@ -277,6 +294,8 @@ export const api = {
       badges: Record<string, FileSyncBadge>
     }) => void
   ): Unsubscribe => subscribe('event:queue-update', cb),
+  onDownloadProgress: (cb: (payload: DownloadProgressPayload) => void): Unsubscribe =>
+    subscribe('event:download-progress', cb),
   onLocalChanged: (cb: (payload: { projectId: string }) => void): Unsubscribe =>
     subscribe('event:local-changed', cb),
   onRemoteChanged: (cb: (payload: { projectId: string; relPath: string }) => void): Unsubscribe =>

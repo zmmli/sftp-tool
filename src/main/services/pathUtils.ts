@@ -86,3 +86,99 @@ export function remoteDirname(remoteFullPath: string): string {
   if (idx <= 0) return '/'
   return norm.slice(0, idx)
 }
+
+/**
+ * Check whether a target path looks like a Windows drive path (e.g. Z:\foo) or UNC path (\\server\share\foo).
+ */
+export function isWindowsOrUncPath(p: string): boolean {
+  const trimmed = p.trim()
+  return /^[a-zA-Z]:([\\/]|$)/.test(trimmed) || /^(\\\\|\/\/)[^\\/]+[\\/]+[^\\/]+/.test(trimmed)
+}
+
+/**
+ * Normalize a mounted SMB target path without clobbering Windows drive letters or UNC prefixes.
+ */
+export function normalizeSmbPath(targetPath: string): string {
+  const trimmed = targetPath.trim()
+  if (!trimmed) return ''
+  if (/^\/\/[^/]+\/[^/]+/.test(trimmed)) {
+    const unc = trimmed.replace(/\//g, '\\')
+    return path.win32.normalize(unc).replace(/\\+$/, (m, offset, str) => {
+      // Keep trailing slash on bare share root like \\server\share\
+      const parts = str.replace(/^\\\\/, '').split('\\').filter(Boolean)
+      return parts.length <= 2 ? '\\' : ''
+    })
+  }
+  if (isWindowsOrUncPath(trimmed)) {
+    const norm = path.win32.normalize(trimmed)
+    // Preserve drive root like Z:\ and UNC share root like \\server\share\
+    if (/^[a-zA-Z]:\\$/.test(norm)) return norm
+    const uncRoot = /^\\\\[^\\]+\\[^\\]+\\?$/.test(norm)
+    if (uncRoot) return norm.endsWith('\\') ? norm : `${norm}\\`
+    return norm.replace(/\\+$/, '')
+  }
+  return path.posix.normalize(trimmed.replace(/\\/g, '/')).replace(/\/+$/, '') || '/'
+}
+
+/**
+ * Join a POSIX-style relative path onto an SMB root directory safely (blocking traversal).
+ */
+export function joinSmbPath(smbRoot: string, relPath: string): string {
+  const base = normalizeSmbPath(smbRoot)
+  if (!base) throw new Error('未配置 SMB 挂载盘目标目录')
+  if (/[\0\r\n]/.test(relPath)) {
+    throw new Error(`Unsafe SMB relative path: ${relPath}`)
+  }
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!cleanRel) return base
+
+  const segments = cleanRel.split('/')
+  for (const seg of segments) {
+    if (seg === '..') {
+      throw new Error(`Unsafe SMB relative path (traversal blocked): ${relPath}`)
+    }
+  }
+  const filtered = segments.filter((s) => s && s !== '.')
+  if (filtered.length === 0) return base
+
+  if (isWindowsOrUncPath(base)) {
+    const resolved = path.win32.resolve(base, filtered.join('\\'))
+    const rel = path.win32.relative(base, resolved)
+    if (rel === '..' || rel.startsWith('..\\') || path.win32.isAbsolute(rel)) {
+      throw new Error(`Unsafe SMB relative path: ${relPath}`)
+    }
+    return resolved
+  }
+
+  const resolved = path.posix.resolve(base, filtered.join('/'))
+  const rel = path.posix.relative(base, resolved)
+  if (rel === '..' || rel.startsWith('../') || path.posix.isAbsolute(rel)) {
+    throw new Error(`Unsafe SMB relative path: ${relPath}`)
+  }
+  return resolved
+}
+
+export function smbDirname(fullPath: string): string {
+  const norm = normalizeSmbPath(fullPath)
+  if (isWindowsOrUncPath(norm)) {
+    return path.win32.dirname(norm)
+  }
+  return path.posix.dirname(norm)
+}
+
+export function formatSmbLabel(targetPath: string): string {
+  const norm = normalizeSmbPath(targetPath)
+  if (!norm) return 'SMB'
+  if (/^\\\\/.test(norm)) {
+    const parts = norm.replace(/^\\\\/, '').split('\\').filter(Boolean)
+    return parts.length >= 2 ? `\\\\${parts[0]}\\${parts[1]}` : norm
+  }
+  if (/^[a-zA-Z]:/.test(norm)) {
+    return norm.slice(0, 2)
+  }
+  const parts = norm.split('/').filter(Boolean)
+  if (parts[0] === 'Volumes' && parts[1]) {
+    return `/Volumes/${parts[1]}`
+  }
+  return norm
+}

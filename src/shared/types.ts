@@ -1,5 +1,5 @@
 export type SftpAuthType = 'password' | 'privateKey'
-export type TransferProtocol = 'sftp' | 'ftp'
+export type TransferProtocol = 'sftp' | 'ftp' | 'smb' | 'git'
 
 export interface SftpConnectionConfig {
   /** Older projects and backups omit protocol and always use SFTP. */
@@ -15,20 +15,42 @@ export interface SftpConnectionConfig {
   privateKeyPath?: string
 }
 
+export function isRemoteSyncProtocol(protocol: TransferProtocol = 'sftp'): boolean {
+  return protocol !== 'git'
+}
+
+export function isNetworkProtocol(protocol: TransferProtocol = 'sftp'): boolean {
+  return protocol === 'sftp' || protocol === 'ftp'
+}
+
 export function defaultPort(protocol: TransferProtocol = 'sftp'): number {
-  return protocol === 'ftp' ? 21 : 22
+  if (protocol === 'ftp') return 21
+  if (protocol === 'smb' || protocol === 'git') return 0
+  return 22
 }
 
 export function protocolLabel(config: SftpConnectionConfig): string {
-  return config.protocol === 'ftp' ? 'FTP' : 'SFTP'
+  switch (config.protocol) {
+    case 'ftp':
+      return 'FTP'
+    case 'smb':
+      return 'SMB'
+    case 'git':
+      return '纯 Git'
+    default:
+      return 'SFTP'
+  }
 }
 
 /** Never forward stored credentials to a different server, account or protocol. */
 export function sameLogin(a: SftpConnectionConfig, b: SftpConnectionConfig): boolean {
+  const pa = a.protocol ?? 'sftp'
+  const pb = b.protocol ?? 'sftp'
+  if (pa !== pb) return false
+  if (pa === 'git' || pa === 'smb') return true
   return (
-    (a.protocol ?? 'sftp') === (b.protocol ?? 'sftp') &&
     a.host.trim().toLowerCase() === b.host.trim().toLowerCase() &&
-    (a.port || defaultPort(a.protocol)) === (b.port || defaultPort(b.protocol)) &&
+    (a.port || defaultPort(pa)) === (b.port || defaultPort(pb)) &&
     a.username.trim() === b.username.trim() &&
     a.authType === b.authType &&
     (a.authType !== 'privateKey' || a.privateKeyPath === b.privateKeyPath)
@@ -151,6 +173,27 @@ export interface FullSyncDiffItem {
   localSize: number
   remoteSize?: number
   reason: 'new' | 'modified'
+}
+
+export interface RemoteSyncDiffItem {
+  relPath: string
+  remoteSize: number
+  localSize?: number
+  reason: 'new' | 'modified'
+}
+
+export interface DownloadPathsResult {
+  downloadedCount: number
+  skippedCount: number
+  failedCount: number
+  errors: string[]
+}
+
+export interface DownloadProgressPayload {
+  projectId: string
+  done: number
+  total: number
+  currentRelPath?: string
 }
 
 export interface GitChangeItem {

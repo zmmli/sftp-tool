@@ -4,13 +4,14 @@ import path from 'path'
 import {
   DEFAULT_SYNC_CONFIG,
   defaultPort,
+  isNetworkProtocol,
   sameLogin,
   type AppSettings,
   type ProjectConfig,
   type ProjectInput,
   type SftpConnectionConfig
 } from '../../shared/types'
-import { normalizeRemotePath } from './pathUtils'
+import { normalizeRemotePath, normalizeSmbPath } from './pathUtils'
 
 export interface SecretCipher {
   encrypt(plain: string): string
@@ -137,31 +138,41 @@ export class ProjectStore {
     const existing = existingIdx >= 0 ? this.data.projects[existingIdx] : undefined
 
     const protocol = input.sftp.protocol ?? 'sftp'
-    if (protocol !== 'sftp' && protocol !== 'ftp') throw new Error('不支持的传输协议')
+    if (protocol !== 'sftp' && protocol !== 'ftp' && protocol !== 'smb' && protocol !== 'git') {
+      throw new Error('不支持的传输协议')
+    }
     if (protocol === 'ftp' && input.sftp.authType !== 'password') {
       throw new Error('FTP 仅支持用户名和密码登录')
     }
-    let encryptedSecret = existing && sameLogin(existing.sftp, input.sftp)
+    const isNet = isNetworkProtocol(protocol)
+    let encryptedSecret = isNet && existing && sameLogin(existing.sftp, input.sftp)
       ? existing.sftp.encryptedSecret
       : undefined
-    if (typeof input.sftp.secret === 'string' && input.sftp.secret.length > 0) {
+    if (isNet && typeof input.sftp.secret === 'string' && input.sftp.secret.length > 0) {
       encryptedSecret = this.cipher.encrypt(input.sftp.secret)
-    } else if (input.sftp.hasSecret === false) {
+    } else if (!isNet || input.sftp.hasSecret === false) {
       encryptedSecret = undefined
     }
+
+    const normalizedRemotePath =
+      protocol === 'git'
+        ? ''
+        : protocol === 'smb'
+          ? normalizeSmbPath(input.remotePath)
+          : normalizeRemotePath(input.remotePath)
 
     const record: StoredProjectRecord = {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
       name: input.name.trim(),
       localPath: path.resolve(input.localPath.trim()),
-      remotePath: normalizeRemotePath(input.remotePath),
+      remotePath: normalizedRemotePath,
       sftp: {
         protocol,
-        host: input.sftp.host.trim(),
-        port: Number(input.sftp.port) || defaultPort(protocol),
-        username: input.sftp.username.trim(),
-        authType: input.sftp.authType,
-        privateKeyPath: input.sftp.authType === 'privateKey'
+        host: isNet ? input.sftp.host.trim() : '',
+        port: isNet ? Number(input.sftp.port) || defaultPort(protocol) : 0,
+        username: isNet ? input.sftp.username.trim() : '',
+        authType: isNet ? input.sftp.authType : 'password',
+        privateKeyPath: isNet && input.sftp.authType === 'privateKey'
           ? input.sftp.privateKeyPath?.trim() || undefined
           : undefined,
         encryptedSecret
@@ -169,6 +180,8 @@ export class ProjectStore {
       sync: {
         ...DEFAULT_SYNC_CONFIG,
         ...input.sync,
+        autoWatch: protocol === 'git' ? false : Boolean(input.sync.autoWatch),
+        autoConnectOnStartup: protocol === 'git' ? false : Boolean(input.sync.autoConnectOnStartup),
         debounceMs: Math.max(100, Number(input.sync.debounceMs) || 350),
         concurrency: protocol === 'ftp' ? 1 : Math.min(10, Math.max(1, Number(input.sync.concurrency) || 3)),
         burstThreshold: Math.max(10, Number(input.sync.burstThreshold) || 50)

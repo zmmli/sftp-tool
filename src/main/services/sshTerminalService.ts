@@ -100,7 +100,8 @@ export class SshTerminalService extends EventEmitter {
     cols = 100,
     rows = 28
   ): Promise<SshTerminalStatus> {
-    if (project.sftp.protocol === 'ftp') throw new Error('FTP 项目不支持 SSH 终端')
+    const proto = project.sftp.protocol ?? 'sftp'
+    if (proto !== 'sftp') throw new Error(`当前模式（${proto.toUpperCase()}）不支持 SSH 终端`)
     const existing = this.sessions.get(project.id)
     if (existing && (existing.state === 'connected' || existing.state === 'connecting')) {
       return this.getStatus(project.id)

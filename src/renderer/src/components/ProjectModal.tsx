@@ -32,6 +32,9 @@ export const ProjectModal: React.FC = () => {
   const [remotePath, setRemotePath] = useState('/var/www/app')
   const [protocol, setProtocol] = useState<TransferProtocol>('sftp')
   const isFtp = protocol === 'ftp'
+  const isSmb = protocol === 'smb'
+  const isGitOnly = protocol === 'git'
+  const isNetwork = protocol === 'sftp' || protocol === 'ftp'
   const [host, setHost] = useState('')
   const [port, setPort] = useState('22')
   const [username, setUsername] = useState('root')
@@ -57,16 +60,18 @@ export const ProjectModal: React.FC = () => {
   const connection = useMemo<SftpConnectionConfig>(() => {
     const config: SftpConnectionConfig = {
       protocol,
-      host: host.trim(),
-      port: Number(port) || defaultPort(protocol),
-      username: username.trim(),
-      authType,
-      secret: secret || undefined,
-      privateKeyPath: authType === 'privateKey' ? privateKeyPath.trim() : undefined
+      host: isNetwork ? host.trim() : '',
+      port: isNetwork ? Number(port) || defaultPort(protocol) : 0,
+      username: isNetwork ? username.trim() : '',
+      authType: isNetwork ? authType : 'password',
+      secret: isNetwork ? secret || undefined : undefined,
+      privateKeyPath: isNetwork && authType === 'privateKey' ? privateKeyPath.trim() : undefined
     }
-    config.hasSecret = Boolean(editingProject?.sftp.hasSecret && sameLogin(editingProject.sftp, config))
+    config.hasSecret = Boolean(
+      isNetwork && editingProject?.sftp.hasSecret && sameLogin(editingProject.sftp, config)
+    )
     return config
-  }, [protocol, host, port, username, authType, secret, privateKeyPath, editingProject])
+  }, [protocol, isNetwork, host, port, username, authType, secret, privateKeyPath, editingProject])
 
   useEffect(() => {
     if (!projectModalOpen) return
@@ -117,7 +122,7 @@ export const ProjectModal: React.FC = () => {
     if (!projectModalOpen) return
     const h = host.trim()
     const p = Number(port) || 22
-    if (!h || isFtp) {
+    if (!h || protocol !== 'sftp') {
       setTrustedFingerprint(null)
       return
     }
@@ -128,7 +133,7 @@ export const ProjectModal: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [projectModalOpen, isFtp, host, port, testResult])
+  }, [projectModalOpen, protocol, host, port, testResult])
 
   useEffect(() => setTestResult(null), [connection])
 
@@ -144,14 +149,29 @@ export const ProjectModal: React.FC = () => {
     setPrivateKeyPath(restore ? original.privateKeyPath ?? '' : '')
     setSecret('')
     setErrorMsg('')
+    setTestResult(null)
     if (!editingProject) {
       if (next === 'ftp') {
         if (username === 'root') setUsername('')
         if (remotePath === '/var/www/app') setRemotePath('/')
+      } else if (next === 'smb') {
+        setRemotePath('')
+      } else if (next === 'git') {
+        setRemotePath('')
       } else {
         if (!username) setUsername('root')
-        if (remotePath === '/') setRemotePath('/var/www/app')
+        if (!remotePath || remotePath === '/') setRemotePath('/var/www/app')
       }
+    } else if (next === 'smb' && !restore && remotePath.startsWith('/var/')) {
+      setRemotePath('')
+    }
+  }
+
+  const handlePickSmbFolder = async () => {
+    const picked = await window.sftpApi.pickFolder()
+    if (picked) {
+      setRemotePath(picked)
+      setTestResult(null)
     }
   }
 
@@ -172,6 +192,15 @@ export const ProjectModal: React.FC = () => {
   }
 
   const handleOpenRemotePicker = () => {
+    if (isSmb) {
+      if (!remotePath.trim()) {
+        void handlePickSmbFolder()
+        return
+      }
+      setErrorMsg('')
+      setRemotePickerOpen(true)
+      return
+    }
     if (!host.trim() || !username.trim()) {
       setErrorMsg('请先填写下方的服务器地址与用户名，再连接浏览远程目录')
       return
@@ -185,8 +214,12 @@ export const ProjectModal: React.FC = () => {
   }
 
   const handleTest = async () => {
-    if (!host.trim() || !username.trim()) {
+    if (isNetwork && (!host.trim() || !username.trim())) {
       setTestResult({ ok: false, message: '请先填写主机地址与用户名' })
+      return
+    }
+    if (isSmb && !remotePath.trim()) {
+      setTestResult({ ok: false, message: '请先选择或填写 SMB 挂载盘目标目录' })
       return
     }
     setTesting(true)
@@ -195,7 +228,7 @@ export const ProjectModal: React.FC = () => {
       const res = await window.sftpApi.testConnection(
         editingProject?.id,
         connection,
-        remotePath.trim() || '/'
+        remotePath.trim() || (isSmb ? '' : '/')
       )
       setTestResult(res)
     } catch (err) {
@@ -207,11 +240,19 @@ export const ProjectModal: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!name.trim() || !localPath.trim() || !remotePath.trim() || !host.trim() || !username.trim()) {
-      setErrorMsg('请填写完整的项目名称、本地目录、远程目录及连接信息')
+    if (!name.trim() || !localPath.trim()) {
+      setErrorMsg('请填写项目名称和本地项目根目录')
       return
     }
-    if (authType === 'privateKey' && !privateKeyPath.trim()) {
+    if (isSmb && !remotePath.trim()) {
+      setErrorMsg('请填写或选择 SMB 挂载盘目标目录')
+      return
+    }
+    if (isNetwork && (!remotePath.trim() || !host.trim() || !username.trim())) {
+      setErrorMsg('请填写完整的远程目录及服务器连接信息')
+      return
+    }
+    if (isNetwork && authType === 'privateKey' && !privateKeyPath.trim()) {
       setErrorMsg('请选择 SSH 私钥文件')
       return
     }
@@ -223,15 +264,15 @@ export const ProjectModal: React.FC = () => {
         id: editingProject?.id,
         name: name.trim(),
         localPath: localPath.trim(),
-        remotePath: remotePath.trim(),
+        remotePath: isGitOnly ? '' : remotePath.trim(),
         sftp: connection,
         sync: {
-          autoWatch,
-          autoConnectOnStartup,
+          autoWatch: isGitOnly ? false : autoWatch,
+          autoConnectOnStartup: isGitOnly ? false : autoConnectOnStartup,
           debounceMs: Math.max(100, Number(debounceMs) || 350),
           concurrency: isFtp ? 1 : Math.min(10, Math.max(1, Number(concurrency) || 3)),
           burstThreshold: Math.max(10, Number(burstThreshold) || 50),
-          deleteRemote,
+          deleteRemote: isGitOnly ? false : deleteRemote,
           useGitignore,
           ignorePatterns: ignoreText
             .split(/\r?\n/)
@@ -274,20 +315,27 @@ export const ProjectModal: React.FC = () => {
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3 shadow-ios-card">
               <div className="flex items-center justify-between gap-3">
-                <span className="font-medium text-ios-label">传输协议</span>
-                <div className="inline-flex p-0.5 rounded-xl bg-ios-fill" role="group" aria-label="传输协议">
-                  {(['sftp', 'ftp'] as const).map((mode) => (
+                <span className="font-medium text-ios-label">工作模式</span>
+                <div className="inline-flex p-0.5 rounded-xl bg-ios-fill" role="group" aria-label="工作模式">
+                  {(
+                    [
+                      { id: 'sftp', label: 'SFTP' },
+                      { id: 'ftp', label: 'FTP' },
+                      { id: 'smb', label: 'SMB' },
+                      { id: 'git', label: '纯 Git' }
+                    ] as const
+                  ).map((mode) => (
                     <button
-                      key={mode}
+                      key={mode.id}
                       type="button"
                       disabled={testing}
-                      aria-pressed={protocol === mode}
-                      onClick={() => changeProtocol(mode)}
-                      className={`px-6 py-1.5 rounded-[10px] font-medium transition ${
-                        protocol === mode ? 'bg-ios-card text-ios-blue shadow-ios-pill' : 'text-ios-secondary'
+                      aria-pressed={protocol === mode.id}
+                      onClick={() => changeProtocol(mode.id)}
+                      className={`px-4 py-1.5 rounded-[10px] font-medium transition ${
+                        protocol === mode.id ? 'bg-ios-card text-ios-blue shadow-ios-pill' : 'text-ios-secondary'
                       }`}
                     >
-                      {mode.toUpperCase()}
+                      {mode.label}
                     </button>
                   ))}
                 </div>
@@ -298,9 +346,21 @@ export const ProjectModal: React.FC = () => {
                   普通 FTP 使用被动模式，密码和文件以明文传输。请仅在可信网络中使用。
                 </div>
               )}
+              {isSmb && (
+                <div className="flex items-center gap-2 rounded-xl bg-ios-blue/10 px-3 py-2 text-ios-label">
+                  <FolderOpen className="w-4 h-4 text-ios-blue shrink-0" />
+                  SMB 模式直接读写系统已挂载的共享盘或网络路径（如 <code className="font-mono">Z:\project</code>、<code className="font-mono">\\nas\share\app</code> 或 <code className="font-mono">/Volumes/share/app</code>），无需填写账号密码。
+                </div>
+              )}
+              {isGitOnly && (
+                <div className="flex items-center gap-2 rounded-xl bg-ios-green/10 px-3 py-2 text-ios-label">
+                  <CheckCircle2 className="w-4 h-4 text-ios-green shrink-0" />
+                  纯 Git 模式只需指定本地项目文件夹，无需连接任何服务器，直接用于代码编辑与 Git 管理。
+                </div>
+              )}
               {editingProject && !sameLogin(editingProject.sftp, connection) && (
                 <p className="text-ios-secondary">
-                  连接信息已更改，请重新填写凭证。保存后会停止原连接和待同步任务，请重新连接。
+                  模式或连接信息已更改。保存后会停止原连接和待同步任务，请重新连接。
                 </p>
               )}
               <div>
@@ -333,36 +393,86 @@ export const ProjectModal: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-ios-secondary font-medium mb-1">远程目标目录</label>
-                <div className="flex gap-2">
-                  <input
-                    value={remotePath}
-                    onChange={(e) => {
-                      setRemotePath(e.target.value)
-                      setTestResult(null)
-                    }}
-                    placeholder={isFtp ? '例如：/public_html' : '例如：/var/www/my-project'}
-                    className={`${inputCls} flex-1 font-mono`}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleOpenRemotePicker}
-                    className="px-3.5 py-2 rounded-xl bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 shrink-0 transition"
-                    title="连接服务器并选择远程目录"
-                  >
-                    <FolderSearch className="w-3.5 h-3.5" />
-                    浏览远程
-                  </button>
+              {!isGitOnly && (
+                <div>
+                  <label className="block text-ios-secondary font-medium mb-1">
+                    {isSmb ? 'SMB 挂载盘目标目录' : '远程目标目录'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={remotePath}
+                      onChange={(e) => {
+                        setRemotePath(e.target.value)
+                        setTestResult(null)
+                      }}
+                      placeholder={
+                        isSmb
+                          ? '例如：Z:\\projects\\app 或 \\\\nas\\share\\app'
+                          : isFtp
+                            ? '例如：/public_html'
+                            : '例如：/var/www/my-project'
+                      }
+                      className={`${inputCls} flex-1 font-mono`}
+                    />
+                    {isSmb ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handlePickSmbFolder}
+                          className="px-3.5 py-2 rounded-xl bg-ios-fill hover:bg-ios-fill-strong text-ios-label font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-ios-green" />
+                          选择挂载盘
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleTest}
+                          disabled={testing}
+                          className="px-3.5 py-2 rounded-xl bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                        >
+                          {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          测试访问
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleOpenRemotePicker}
+                        className="px-3.5 py-2 rounded-xl bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue font-medium inline-flex items-center gap-1.5 shrink-0 transition"
+                        title="连接服务器并选择远程目录"
+                      >
+                        <FolderSearch className="w-3.5 h-3.5" />
+                        浏览远程
+                      </button>
+                    )}
+                  </div>
+                  {isSmb && testResult ? (
+                    <p
+                      className={`mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium ${
+                        testResult.ok ? 'text-[#1e8e3e] dark:text-[#30d158]' : 'text-ios-red'
+                      }`}
+                    >
+                      {testResult.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <XCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{testResult.message}</span>
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-ios-tertiary">
+                      {isSmb
+                        ? '请先在操作系统中挂载 SMB 共享盘，再选择或粘贴目标目录路径'
+                        : '填好下方连接信息后，可点击「浏览远程」选择服务器目录'}
+                    </p>
+                  )}
                 </div>
-                <p className="mt-1 text-[11px] text-ios-tertiary">
-                  填好下方连接信息后，可点击「浏览远程」选择服务器目录
-                </p>
-              </div>
+              )}
             </div>
           </section>
 
           {/* Group 2: Server connection */}
+          {isNetwork && (
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
               {protocol.toUpperCase()} 连接（系统钥匙串 / DPAPI 本地加密保存）
@@ -527,11 +637,13 @@ export const ProjectModal: React.FC = () => {
               )}
             </div>
           </section>
+          )}
 
           {/* Group 3: AI Sync & Safety */}
+          {!isGitOnly && (
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
-              AI 外部修改监听与安全策略
+              监听同步与安全策略
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-4 shadow-ios-card">
               <div className="grid grid-cols-3 gap-3">
@@ -573,9 +685,9 @@ export const ProjectModal: React.FC = () => {
               <div className="divide-y divide-ios-border rounded-xl bg-ios-bg border border-ios-border px-3.5">
                 <div className="py-2.5 flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-medium text-ios-label">软件启动时自动连接并监听</div>
+                    <div className="font-medium text-ios-label">软件启动时自动连接</div>
                     <div className="text-[11px] text-ios-tertiary">
-                      配合「开机自动启动」实现开机后零手动干预实时同步
+                      配合「开机自动启动」实现开机后自动连接到目标目录
                     </div>
                   </div>
                   <IosSwitch
@@ -587,9 +699,9 @@ export const ProjectModal: React.FC = () => {
 
                 <div className="py-2.5 flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-medium text-ios-label">连接后自动开启本地外部监听</div>
+                    <div className="font-medium text-ios-label">启动自动连接时同步开启监听</div>
                     <div className="text-[11px] text-ios-tertiary">
-                      AI 工具或外部编辑器改完文件立即推送到服务器
+                      手动点击顶部「连接」按钮仅建立连接，监听可通过顶部开关随时启停
                     </div>
                   </div>
                   <IosSwitch size="sm" checked={autoWatch} onChange={setAutoWatch} />
@@ -621,7 +733,7 @@ export const ProjectModal: React.FC = () => {
 
               <div>
                 <label className="block text-ios-secondary font-medium mb-1">
-                  自定义忽略规则（每行一条，支持 gitignore 语法）
+                  自定义忽略规则（同时作用于本地与远程目录，每行一条，支持 gitignore 语法）
                 </label>
                 <textarea
                   rows={4}
@@ -632,6 +744,7 @@ export const ProjectModal: React.FC = () => {
               </div>
             </div>
           </section>
+          )}
 
           {errorMsg && (
             <div className="text-ios-red bg-ios-red/12 border border-ios-red/25 rounded-2xl px-4 py-2.5 font-medium">

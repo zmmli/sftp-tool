@@ -52,11 +52,12 @@ import {
   WrapText,
   X
 } from 'lucide-react'
-import type {
-  FileTreeNode,
-  MarkdownImageDirMode,
-  ProjectConfig,
-  ProjectRuntimeStatus
+import {
+  isRemoteSyncProtocol,
+  type FileTreeNode,
+  type MarkdownImageDirMode,
+  type ProjectConfig,
+  type ProjectRuntimeStatus
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatBytes } from '../utils/format'
@@ -2204,15 +2205,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   <FolderPlus className="w-3.5 h-3.5 text-ios-blue" />
                   在此新建文件夹
                 </button>
-                <button
-                  type="button"
-                  disabled={!isConnected}
-                  onClick={() => void handleUploadTreeNode(contextMenu.node)}
-                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
-                >
-                  <Upload className="w-3.5 h-3.5 text-ios-green" />
-                  上传此目录到服务器
-                </button>
+                {isRemoteSyncProtocol(project.sftp.protocol) && (
+                  <button
+                    type="button"
+                    disabled={!isConnected}
+                    onClick={() => void handleUploadTreeNode(contextMenu.node)}
+                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-ios-green" />
+                    上传此目录到服务器
+                  </button>
+                )}
               </>
             ) : (
               <>
@@ -2228,28 +2231,32 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   <PenLine className="w-3.5 h-3.5 text-ios-blue" />
                   打开编辑
                 </button>
-                <button
-                  type="button"
-                  disabled={!isConnected}
-                  onClick={() => void handleUploadTreeNode(contextMenu.node)}
-                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
-                >
-                  <Upload className="w-3.5 h-3.5 text-ios-green" />
-                  立即上传到服务器
-                </button>
-                <button
-                  type="button"
-                  disabled={!isConnected}
-                  onClick={() => {
-                    const p = contextMenu.node.relPath
-                    setContextMenu(null)
-                    void openDiffModal(project.id, p)
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-ios-blue" />
-                  与远程文件对比 Diff
-                </button>
+                {isRemoteSyncProtocol(project.sftp.protocol) && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!isConnected}
+                      onClick={() => void handleUploadTreeNode(contextMenu.node)}
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-ios-green" />
+                      立即上传到服务器
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isConnected}
+                      onClick={() => {
+                        const p = contextMenu.node.relPath
+                        setContextMenu(null)
+                        void openDiffModal(project.id, p)
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-ios-fill text-ios-label disabled:opacity-40 flex items-center gap-2 transition text-left"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-ios-blue" />
+                      与远程文件对比 Diff
+                    </button>
+                  </>
+                )}
               </>
             )}
 

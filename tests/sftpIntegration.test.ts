@@ -341,7 +341,10 @@ describe('End-to-End SFTP Auto-Sync Integration', () => {
   it('auto-uploads external AI file edits, handles atomic rename, and respects .gitignore', async () => {
     const status = await orchestrator.connectProject(projectId)
     expect(status.connectionState).toBe('connected')
-    expect(status.watching).toBe(true)
+    expect(status.watching).toBe(false)
+
+    const watchStatus = await orchestrator.setWatchEnabled(projectId, true)
+    expect(watchStatus.watching).toBe(true)
 
     // 1. Simulate AI writing a new nested file
     const nestedDir = path.join(localProjDir, 'src', 'ai')

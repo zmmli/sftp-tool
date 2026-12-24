@@ -1,10 +1,11 @@
 import crypto from 'crypto'
 import { EventEmitter } from 'events'
 import fs from 'fs'
-import { protocolLabel, sameLogin } from '../../shared/types'
+import { isRemoteSyncProtocol, protocolLabel, sameLogin } from '../../shared/types'
 import type {
   AppSettings,
   CopyMarkdownImageRequest,
+  DownloadPathsResult,
   FileDiffResult,
   FileSyncBadge,
   FileTreeNode,
@@ -26,6 +27,7 @@ import type {
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
   RemoteBrowseResult,
+  RemoteSyncDiffItem,
   SavedMarkdownImageResult,
   SaveMarkdownImageRequest,
   SftpConnectionConfig,
@@ -228,7 +230,9 @@ export class SyncOrchestrator extends EventEmitter {
   public saveProject(input: ProjectInput): ProjectConfig {
     const previous = input.id ? this.store.getProjectPublic(input.id) : undefined
     const saved = this.store.saveProject(input)
-    if (previous && !sameLogin(previous.sftp, saved.sftp)) {
+    const smbTargetChanged =
+      saved.sftp.protocol === 'smb' && previous && previous.remotePath !== saved.remotePath
+    if (previous && (!sameLogin(previous.sftp, saved.sftp) || smbTargetChanged)) {
       // Detach the old transport synchronously so no queued work can cross targets.
       this.ssh.disconnect(saved.id)
       this.ssh.clearHistory(saved.id)
@@ -262,17 +266,21 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public async connectStartupProjects(): Promise<void> {
-    const projects = this.store.listProjects().filter((p) => p.sync.autoConnectOnStartup)
+    const projects = this.store
+      .listProjects()
+      .filter((p) => isRemoteSyncProtocol(p.sftp.protocol) && p.sync.autoConnectOnStartup)
     if (projects.length === 0) return
 
     await Promise.allSettled(
       projects.map(async (proj) => {
         try {
-          await this.connectProject(proj.id)
+          await this.connectProject(proj.id, { startWatch: proj.sync.autoWatch })
           this.pushLog(proj.id, {
             direction: 'system',
             level: 'info',
-            message: '启动时已自动连接并开启同步监听'
+            message: proj.sync.autoWatch
+              ? '启动时已自动连接并开启同步监听'
+              : '启动时已自动连接'
           })
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
@@ -435,11 +443,17 @@ export class SyncOrchestrator extends EventEmitter {
     this.emit('tray-refresh')
   }
 
-  public async connectProject(projectId: string): Promise<ProjectRuntimeStatus> {
+  public async connectProject(
+    projectId: string,
+    options?: { startWatch?: boolean }
+  ): Promise<ProjectRuntimeStatus> {
     const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目无需连接远程服务器')
+    }
     const rt = this.ensureRuntime(project)
     await this.sftp.connect(project)
-    if (project.sync.autoWatch && !rt.watcher.isWatching()) {
+    if (options?.startWatch && !rt.watcher.isWatching()) {
       await rt.watcher.start()
     }
     rt.queue.drain()
@@ -462,6 +476,9 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async setWatchEnabled(projectId: string, enabled: boolean): Promise<ProjectRuntimeStatus> {
     const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目无需开启文件监听')
+    }
     const rt = this.ensureRuntime(project)
     if (enabled) {
       if (this.sftp.getState(projectId).state !== 'connected') {
@@ -514,8 +531,8 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async listRemoteDir(projectId: string, relDir = ''): Promise<FileTreeNode[]> {
     const project = this.requireProjectWithSecret(projectId)
-    this.ensureRuntime(project)
-    return this.sftp.listRemoteDir(project, relDir)
+    const rt = this.ensureRuntime(project)
+    return this.sftp.listRemoteDir(project, relDir, rt.ignoreEngine)
   }
 
   // ==================== Markdown Editor & Local Text/Image Operations ====================
@@ -731,6 +748,93 @@ export class SyncOrchestrator extends EventEmitter {
     this.emit('local-changed', { projectId })
   }
 
+  public async downloadPaths(
+    projectId: string,
+    relPaths: string[]
+  ): Promise<DownloadPathsResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+
+    const targets = new Set<string>()
+    let skippedCount = 0
+    for (const rel of relPaths) {
+      const collected = await this.sftp.collectRemoteFilesRecursive(project, rel, rt.ignoreEngine)
+      skippedCount += collected.skippedCount
+      for (const f of collected.files) {
+        targets.add(f)
+      }
+    }
+
+    let downloadedCount = 0
+    let failedCount = 0
+    let done = 0
+    const errors: string[] = []
+    const files = Array.from(targets)
+    const total = files.length
+
+    this.emit('download-progress', { projectId, done: 0, total })
+
+    const concurrency =
+      project.sftp.protocol === 'ftp'
+        ? 1
+        : Math.min(10, Math.max(1, project.sync.concurrency || 3))
+
+    let nextIndex = 0
+    const runWorker = async (): Promise<void> => {
+      while (nextIndex < total) {
+        const relPath = files[nextIndex++]
+        try {
+          rt.watcher.suppressPath(relPath, 3000)
+          const res = await this.sftp.downloadFile(project, relPath)
+          rt.queue.invalidateHash(relPath)
+          downloadedCount += 1
+          this.pushLog(projectId, {
+            direction: 'download',
+            level: 'success',
+            relPath,
+            size: res.size,
+            durationMs: res.durationMs,
+            message: `已从远程下载到本地`
+          })
+        } catch (err) {
+          failedCount += 1
+          const msg = err instanceof Error ? err.message : String(err)
+          errors.push(`${relPath}: ${msg}`)
+          this.pushLog(projectId, {
+            direction: 'download',
+            level: 'error',
+            relPath,
+            message: `从远程下载失败`,
+            error: msg
+          })
+        } finally {
+          done += 1
+          this.emit('download-progress', { projectId, done, total, currentRelPath: relPath })
+        }
+      }
+    }
+
+    const workers = Array.from({ length: Math.min(concurrency, Math.max(1, total)) }, () =>
+      runWorker()
+    )
+    await Promise.all(workers)
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: failedCount > 0 ? 'warn' : 'info',
+      message: `批量下载完成：成功 ${downloadedCount} 个${skippedCount > 0 ? `，已跳过忽略项 ${skippedCount} 个` : ''}${failedCount > 0 ? `，失败 ${failedCount} 个` : ''}`
+    })
+
+    if (downloadedCount > 0) {
+      this.emit('local-changed', { projectId })
+    }
+
+    return { downloadedCount, skippedCount, failedCount, errors }
+  }
+
   public async deleteRemote(
     projectId: string,
     relPath: string,
@@ -789,6 +893,12 @@ export class SyncOrchestrator extends EventEmitter {
     return this.sftp.scanFullSyncDiff(project, rt.ignoreEngine)
   }
 
+  public async scanRemoteSyncDiff(projectId: string): Promise<RemoteSyncDiffItem[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    const rt = this.ensureRuntime(project)
+    return this.sftp.scanRemoteSyncDiff(project, rt.ignoreEngine)
+  }
+
   public addIgnorePattern(projectId: string, pattern: string): ProjectConfig {
     const project = this.requirePublicProject(projectId)
     const trimmed = pattern.trim()
@@ -803,6 +913,29 @@ export class SyncOrchestrator extends EventEmitter {
         ignorePatterns: patterns
       }
     })
+  }
+
+  public removeIgnorePattern(projectId: string, pattern: string): { project: ProjectConfig; removed: boolean } {
+    const project = this.requirePublicProject(projectId)
+    const norm = pattern.trim().replace(/\\/g, '/').replace(/^\/+/, '')
+    const normNoSlash = norm.replace(/\/+$/, '')
+    const nextPatterns = project.sync.ignorePatterns.filter((p) => {
+      const cleaned = p.trim().replace(/\\/g, '/').replace(/^\/+/, '')
+      const cleanedNoSlash = cleaned.replace(/\/+$/, '')
+      return cleaned !== norm && cleanedNoSlash !== normNoSlash
+    })
+    const removed = nextPatterns.length !== project.sync.ignorePatterns.length
+    if (!removed) {
+      return { project, removed: false }
+    }
+    const saved = this.saveProject({
+      ...project,
+      sync: {
+        ...project.sync,
+        ignorePatterns: nextPatterns
+      }
+    })
+    return { project: saved, removed: true }
   }
 
   public getLogs(projectId: string): SyncLogEntry[] {
@@ -1019,6 +1152,9 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async gitUploadChangesToSftp(projectId: string): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目未配置远程同步目标')
+    }
     const rt = this.ensureRuntime(project)
     const status = await this.git.getStatus(project.localPath)
     if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
@@ -1066,11 +1202,62 @@ export class SyncOrchestrator extends EventEmitter {
     return { queuedCount: candidates.size }
   }
 
+  public async gitUploadSelectedToSftp(
+    projectId: string,
+    relPaths: string[]
+  ): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目未配置远程同步目标')
+    }
+    const rt = this.ensureRuntime(project)
+    const candidates = new Set<string>()
+    for (const raw of relPaths) {
+      const rel = raw.replace(/\\/g, '/').replace(/^\/+/, '')
+      if (!rel || rt.ignoreEngine.isIgnored(rel, false)) continue
+      try {
+        const abs = resolveLocalPath(project.localPath, rel)
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          candidates.add(rel)
+        }
+      } catch {
+        // skip invalid or deleted files
+      }
+    }
+
+    if (candidates.size === 0) {
+      return { queuedCount: 0 }
+    }
+
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+
+    if (rt.queue.getStatus().paused) {
+      rt.queue.setPaused(false)
+    }
+
+    for (const rel of candidates) {
+      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
+    }
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `Git 选择性上传 → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个选中文件加入上传队列`
+    })
+
+    return { queuedCount: candidates.size }
+  }
+
   public async gitUploadCommitToSftp(
     projectId: string,
     commitHash: string
   ): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯 Git 项目未配置远程同步目标')
+    }
     const rt = this.ensureRuntime(project)
     const files = await this.git.getCommitFiles(project.localPath, commitHash)
     if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')

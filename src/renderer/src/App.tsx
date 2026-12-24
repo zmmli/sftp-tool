@@ -20,6 +20,7 @@ import { ProjectSidebar } from './components/ProjectSidebar'
 import { ProjectTransferModal } from './components/ProjectTransferModal'
 import { SshTerminalWorkspace } from './components/SshTerminalWorkspace'
 import { TopBar } from './components/TopBar'
+import { isRemoteSyncProtocol } from '@shared/types'
 import { UpdateModal } from './components/UpdateModal'
 import { useAppStore } from './store/useAppStore'
 
@@ -58,10 +59,16 @@ export default function App(): React.ReactElement {
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null
   const activeStatus = activeProject ? statuses[activeProject.id] : undefined
-  const ftpSelected = activeProject?.sftp.protocol === 'ftp'
+  const activeProtocol = activeProject?.sftp.protocol ?? 'sftp'
+  const isGitOnly = activeProtocol === 'git'
+  const isSftp = activeProtocol === 'sftp'
   useEffect(() => {
-    if (ftpSelected && activeView === 'terminal') setActiveView('files')
-  }, [ftpSelected, activeView, setActiveView])
+    if (!isSftp && activeView === 'terminal') {
+      setActiveView(isGitOnly ? 'git' : 'files')
+    } else if (isGitOnly && activeView === 'files') {
+      setActiveView('git')
+    }
+  }, [isSftp, isGitOnly, activeView, setActiveView])
 
   return (
     <div className="h-screen w-screen flex flex-col bg-ios-bg text-ios-label overflow-hidden border border-ios-border/60">
@@ -72,11 +79,11 @@ export default function App(): React.ReactElement {
 
         <main className="flex-1 min-w-0 flex flex-col min-h-0 p-3 gap-3">
           {activeProject ? (
-            activeView === 'git' ? (
+            activeView === 'git' || (isGitOnly && activeView !== 'editor') ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
               <EditorWorkspace project={activeProject} status={activeStatus} />
-            ) : activeView === 'terminal' && !ftpSelected ? (
+            ) : activeView === 'terminal' && isSftp ? (
               <SshTerminalWorkspace project={activeProject} />
             ) : (
               <DualFilePane project={activeProject} status={activeStatus} />
@@ -95,7 +102,7 @@ export default function App(): React.ReactElement {
                     欢迎使用 SFTP Auto-Sync
                   </h1>
                   <p className="text-[13px] text-ios-secondary leading-relaxed">
-                    支持 SFTP 和 FTP 自动同步。本地文件修改后，自动合并短时间内的变更并上传到远程服务器。
+                    支持 SFTP、FTP、SMB 挂载盘同步以及纯 Git 本地仓库管理。本地文件修改后，可按需开启自动监听上传。
                   </p>
                 </div>
 
@@ -140,7 +147,9 @@ export default function App(): React.ReactElement {
             </div>
           )}
 
-          <ActivityDrawer project={activeProject} />
+          {(!activeProject || isRemoteSyncProtocol(activeProject.sftp.protocol)) && (
+            <ActivityDrawer project={activeProject} />
+          )}
         </main>
       </div>
 

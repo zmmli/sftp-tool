@@ -4,6 +4,7 @@ import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
   defaultPort,
+  isNetworkProtocol,
   type AppSettings,
   type ImportApplyRequest,
   type ImportApplyResult,
@@ -17,7 +18,7 @@ import {
   type SftpAuthType,
   type TransferProtocol
 } from '../../shared/types'
-import { normalizeRemotePath } from './pathUtils'
+import { normalizeRemotePath, normalizeSmbPath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
 
 export const BUNDLE_FORMAT = 'sftp-autosync-bundle'
@@ -171,31 +172,50 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
   if (!sftpRaw) return null
 
   const name = typeof obj.name === 'string' ? obj.name.trim() : ''
-  const host = typeof sftpRaw.host === 'string' ? sftpRaw.host.trim() : ''
-  const username = typeof sftpRaw.username === 'string' ? sftpRaw.username.trim() : ''
-  const remotePathRaw = typeof obj.remotePath === 'string' ? obj.remotePath.trim() : ''
-  if (!name || !host || !username || !remotePathRaw) return null
+  if (!name) return null
 
-  const protocol = sftpRaw.protocol ?? 'sftp'
-  if (protocol !== 'sftp' && protocol !== 'ftp') return null
-  const authType: SftpAuthType = sftpRaw.authType === 'privateKey' ? 'privateKey' : 'password'
+  const protocol = (sftpRaw.protocol ?? 'sftp') as TransferProtocol
+  if (protocol !== 'sftp' && protocol !== 'ftp' && protocol !== 'smb' && protocol !== 'git') {
+    return null
+  }
+
+  const isNet = isNetworkProtocol(protocol)
+  const host = isNet && typeof sftpRaw.host === 'string' ? sftpRaw.host.trim() : ''
+  const username = isNet && typeof sftpRaw.username === 'string' ? sftpRaw.username.trim() : ''
+  const remotePathRaw = typeof obj.remotePath === 'string' ? obj.remotePath.trim() : ''
+
+  if (isNet && (!host || !username || !remotePathRaw)) return null
+  if (protocol === 'smb' && !remotePathRaw) return null
+
+  const authType: SftpAuthType = isNet && sftpRaw.authType === 'privateKey' ? 'privateKey' : 'password'
   if (protocol === 'ftp' && authType !== 'password') return null
   const portNum = Number(sftpRaw.port)
-  const port = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : defaultPort(protocol)
+  const port = isNet
+    ? Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535
+      ? portNum
+      : defaultPort(protocol)
+    : 0
   const localPath = typeof obj.localPath === 'string' ? obj.localPath.trim() : ''
   const privateKeyPath =
-    authType === 'privateKey' && typeof sftpRaw.privateKeyPath === 'string' && sftpRaw.privateKeyPath.trim()
+    isNet && authType === 'privateKey' && typeof sftpRaw.privateKeyPath === 'string' && sftpRaw.privateKeyPath.trim()
       ? sftpRaw.privateKeyPath.trim()
       : undefined
   const secret =
-    allowSecret && typeof sftpRaw.secret === 'string' && sftpRaw.secret.length > 0
+    isNet && allowSecret && typeof sftpRaw.secret === 'string' && sftpRaw.secret.length > 0
       ? sftpRaw.secret
       : undefined
+
+  const normalizedRemotePath =
+    protocol === 'git'
+      ? ''
+      : protocol === 'smb'
+        ? normalizeSmbPath(remotePathRaw)
+        : normalizeRemotePath(remotePathRaw)
 
   return {
     name,
     localPath,
-    remotePath: normalizeRemotePath(remotePathRaw),
+    remotePath: normalizedRemotePath,
     sftp: {
       protocol,
       host,
@@ -209,8 +229,17 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
   }
 }
 
-function targetSignature(host: string, port: number, username: string, remotePath: string): string {
-  return `${host.trim().toLowerCase()}:${port}:${username.trim()}:${normalizeRemotePath(remotePath)}`
+function targetSignature(
+  protocol: TransferProtocol,
+  host: string,
+  port: number,
+  username: string,
+  remotePath: string,
+  localPath = ''
+): string {
+  if (protocol === 'git') return `git:${localPath.trim().toLowerCase()}`
+  if (protocol === 'smb') return `smb:${normalizeSmbPath(remotePath).toLowerCase()}`
+  return `${protocol}:${host.trim().toLowerCase()}:${port}:${username.trim()}:${normalizeRemotePath(remotePath)}`
 }
 
 function findConflict(
@@ -219,16 +248,25 @@ function findConflict(
 ): ImportPreviewProjectItem['conflictWith'] | undefined {
   const nameLower = candidate.name.trim().toLowerCase()
   const sig = targetSignature(
+    candidate.sftp.protocol,
     candidate.sftp.host,
     candidate.sftp.port,
     candidate.sftp.username,
-    candidate.remotePath
+    candidate.remotePath,
+    candidate.localPath
   )
 
   const nameMatch = existingProjects.find((p) => p.name.trim().toLowerCase() === nameLower)
   const targetMatch = existingProjects.find(
     (p) => (p.sftp.protocol ?? 'sftp') === candidate.sftp.protocol &&
-      targetSignature(p.sftp.host, p.sftp.port, p.sftp.username, p.remotePath) === sig
+      targetSignature(
+        p.sftp.protocol ?? 'sftp',
+        p.sftp.host,
+        p.sftp.port,
+        p.sftp.username,
+        p.remotePath,
+        p.localPath
+      ) === sig
   )
 
   if (nameMatch && targetMatch && nameMatch.id === targetMatch.id) {

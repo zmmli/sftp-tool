@@ -3,12 +3,14 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   FolderGit2,
+  HardDrive,
   Pencil,
   Plus,
   Server,
   Trash2,
   Zap
 } from 'lucide-react'
+import { isRemoteSyncProtocol, protocolLabel } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 
 export const ProjectSidebar: React.FC = () => {
@@ -69,8 +71,12 @@ export const ProjectSidebar: React.FC = () => {
             const watching = st?.watching ?? false
             const activeJobs = (st?.activeCount ?? 0) + (st?.pendingCount ?? 0)
 
-            const dotClass =
-              conn === 'error' || (st?.failedCount ?? 0) > 0
+            const proto = proj.sftp.protocol ?? 'sftp'
+            const isGitOnly = !isRemoteSyncProtocol(proto)
+            const isSmb = proto === 'smb'
+            const dotClass = isGitOnly
+              ? 'bg-ios-blue/70'
+              : conn === 'error' || (st?.failedCount ?? 0) > 0
                 ? 'bg-ios-red'
                 : watching && conn === 'connected'
                   ? st?.paused || st?.burstPaused
@@ -98,9 +104,9 @@ export const ProjectSidebar: React.FC = () => {
                       } ${dotClass}`}
                     />
                     <span className="text-[13px] font-medium truncate">{proj.name}</span>
-                    {proj.sync.autoConnectOnStartup && (
+                    {!isGitOnly && proj.sync.autoConnectOnStartup && (
                       <span
-                        title="已开启启动时自动连接并监听"
+                        title="已开启启动时自动连接"
                         className={`shrink-0 ${selected ? 'text-white/85' : 'text-ios-blue'}`}
                       >
                         <Zap className="w-3 h-3" />
@@ -142,8 +148,20 @@ export const ProjectSidebar: React.FC = () => {
                   }`}
                 >
                   <span className="inline-flex items-center gap-1 truncate">
-                    <Server className="w-3 h-3 shrink-0 opacity-75" />
-                    <span className="truncate font-mono">{(proj.sftp.protocol ?? 'sftp').toUpperCase()} · {proj.sftp.host}</span>
+                    {isGitOnly ? (
+                      <FolderGit2 className="w-3 h-3 shrink-0 opacity-75" />
+                    ) : isSmb ? (
+                      <HardDrive className="w-3 h-3 shrink-0 opacity-75" />
+                    ) : (
+                      <Server className="w-3 h-3 shrink-0 opacity-75" />
+                    )}
+                    <span className="truncate font-mono">
+                      {isGitOnly
+                        ? `纯 Git · ${proj.localPath.split(/[\\/]/).filter(Boolean).pop() || proj.localPath}`
+                        : isSmb
+                          ? `SMB · ${proj.remotePath}`
+                          : `${protocolLabel(proj.sftp)} · ${proj.sftp.host}`}
+                    </span>
                   </span>
                   {activeJobs > 0 ? (
                     <span
