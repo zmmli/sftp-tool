@@ -37,6 +37,12 @@ import type {
   SaveMarkdownImageRequest,
   SftpConnectionConfig,
   SshTerminalStatus,
+  SvnCredentials,
+  SvnDiffResult,
+  SvnLogEntry,
+  SvnResolveAccept,
+  SvnSafeOpResult,
+  SvnStatusResult,
   SyncLogEntry
 } from '../../shared/types'
 import { compareLocalAndRemoteFile } from './diffService'
@@ -66,6 +72,7 @@ import {
 } from './projectTransfer'
 import { SftpManager } from './sftpManager'
 import { SshTerminalService } from './sshTerminalService'
+import { SvnService } from './svnService'
 import { UploadQueue } from './uploadQueue'
 import { WatchEngine } from './watchEngine'
 
@@ -82,6 +89,7 @@ export class SyncOrchestrator extends EventEmitter {
   private store: ProjectStore
   private sftp: SftpManager
   private git: GitService
+  private svn: SvnService
   private ssh: SshTerminalService
   private hostKeys: HostKeyStore
   private runtimes = new Map<string, ProjectRuntime>()
@@ -91,13 +99,15 @@ export class SyncOrchestrator extends EventEmitter {
     sftp?: SftpManager,
     git?: GitService,
     ssh?: SshTerminalService,
-    hostKeys?: HostKeyStore
+    hostKeys?: HostKeyStore,
+    svn?: SvnService
   ) {
     super()
     this.store = store
     this.hostKeys = hostKeys ?? new HostKeyStore()
     this.sftp = sftp ?? new SftpManager(this.hostKeys)
     this.git = git ?? new GitService()
+    this.svn = svn ?? new SvnService()
     this.ssh = ssh ?? new SshTerminalService(this.hostKeys)
 
     this.ssh.on('data', (payload) => this.emit('ssh-data', payload))
@@ -1586,6 +1596,270 @@ export class SyncOrchestrator extends EventEmitter {
       direction: 'system',
       level: 'info',
       message: `Git Commit (${commitHash.slice(0, 7)}) → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个文件加入上传队列`
+    })
+
+    return { queuedCount: candidates.size }
+  }
+
+  // ==================== SVN Operations ====================
+
+  public async svnStatus(projectId: string): Promise<SvnStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.svn.getStatus(project.localPath)
+  }
+
+  public async svnCheckout(
+    projectId: string,
+    repoUrl: string,
+    credentials?: SvnCredentials
+  ): Promise<SvnSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'SVN Checkout')
+    const output = await this.svn.checkout(project.localPath, repoUrl, credentials)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `SVN Checkout 检出完成`
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? 'SVN Checkout 完成（SFTP 已自动暂停以防误刷，可一键恢复监听或同步差异）'
+        : 'SVN Checkout 完成'
+    }
+  }
+
+  public async svnUpdate(
+    projectId: string,
+    credentials?: SvnCredentials
+  ): Promise<SvnSafeOpResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'SVN Update')
+    const output = await this.svn.update(project.localPath, credentials)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: 'SVN Update 更新完成'
+    })
+    this.emit('local-changed', { projectId })
+    return {
+      ok: true,
+      output,
+      sftpAutoPaused,
+      message: sftpAutoPaused
+        ? 'SVN Update 完成（SFTP 已自动暂停以防误刷，可一键恢复监听或同步差异）'
+        : 'SVN Update 完成'
+    }
+  }
+
+  public async svnAdd(projectId: string, paths: string[]): Promise<SvnStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.svn.add(project.localPath, paths)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `SVN: 已将 ${paths.length} 个文件加入版本控制`
+    })
+    return this.svn.getStatus(project.localPath)
+  }
+
+  public async svnRevert(
+    projectId: string,
+    items: Array<{ path: string; unversioned?: boolean }>
+  ): Promise<SvnStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.svn.revert(project.localPath, items)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'warn',
+      message: `SVN: 已还原 ${items.length} 个文件的本地修改`
+    })
+    this.emit('local-changed', { projectId })
+    return this.svn.getStatus(project.localPath)
+  }
+
+  public async svnCommit(
+    projectId: string,
+    message: string,
+    paths?: string[],
+    credentials?: SvnCredentials
+  ): Promise<{ output: string }> {
+    const project = this.requireProjectWithSecret(projectId)
+    if (paths && paths.length > 0) {
+      const status = await this.svn.getStatus(project.localPath)
+      const unversionedSet = new Set(status.unversioned.map((u) => u.path))
+      const toAdd = paths.filter((p) => unversionedSet.has(p))
+      if (toAdd.length > 0) {
+        await this.svn.add(project.localPath, toAdd)
+      }
+    }
+    const output = await this.svn.commit(project.localPath, message, paths, credentials)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `SVN 提交成功: ${message.trim().split(/\r?\n/)[0]}`
+    })
+    return { output }
+  }
+
+  public async svnCleanup(projectId: string): Promise<string> {
+    const project = this.requireProjectWithSecret(projectId)
+    const out = await this.svn.cleanup(project.localPath)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: 'SVN Cleanup 清理完成'
+    })
+    return out
+  }
+
+  public async svnResolve(
+    projectId: string,
+    relPath: string,
+    accept: SvnResolveAccept
+  ): Promise<SvnStatusResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    await this.svn.resolve(project.localPath, relPath, accept)
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'success',
+      message: `SVN: 已解决冲突 ${relPath} (${accept})`
+    })
+    this.emit('local-changed', { projectId })
+    return this.svn.getStatus(project.localPath)
+  }
+
+  public async svnLog(
+    projectId: string,
+    limit = 50,
+    credentials?: SvnCredentials
+  ): Promise<SvnLogEntry[]> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.svn.getLog(project.localPath, limit, credentials)
+  }
+
+  public async svnFileDiff(projectId: string, relPath: string): Promise<SvnDiffResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.svn.getFileDiff(project.localPath, relPath)
+  }
+
+  public async svnRevisionFileDiff(
+    projectId: string,
+    revision: string,
+    repoPath: string,
+    displayPath?: string,
+    copyFromPath?: string,
+    copyFromRev?: string
+  ): Promise<SvnDiffResult> {
+    const project = this.requireProjectWithSecret(projectId)
+    return this.svn.getRevisionFileDiff(
+      project.localPath,
+      revision,
+      repoPath,
+      displayPath,
+      copyFromPath,
+      copyFromRev
+    )
+  }
+
+  public async svnUploadChangesToSftp(projectId: string): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯本地项目未配置远程同步目标')
+    }
+    const rt = this.ensureRuntime(project)
+    const status = await this.svn.getStatus(project.localPath)
+    if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
+    if (!status.isWorkingCopy) {
+      throw new Error('当前项目不是 SVN 工作副本')
+    }
+
+    const candidates = new Set<string>()
+    for (const item of [...status.changes, ...status.unversioned]) {
+      if (item.deleted) continue
+      if (rt.ignoreEngine.isIgnored(item.path, false)) continue
+      try {
+        const abs = resolveLocalPath(project.localPath, item.path)
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          candidates.add(item.path)
+        }
+      } catch {
+        // skip invalid
+      }
+    }
+
+    if (candidates.size === 0) {
+      return { queuedCount: 0 }
+    }
+
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+
+    if (rt.queue.getStatus().paused) {
+      rt.queue.setPaused(false)
+    }
+
+    for (const rel of candidates) {
+      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
+    }
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `SVN → SFTP：已将 ${candidates.size} 个 SVN 变更文件加入上传队列`
+    })
+
+    return { queuedCount: candidates.size }
+  }
+
+  public async svnUploadRevisionToSftp(
+    projectId: string,
+    revision: string,
+    relPaths: string[]
+  ): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('纯本地项目未配置远程同步目标')
+    }
+    const rt = this.ensureRuntime(project)
+
+    const candidates = new Set<string>()
+    for (const rel of relPaths) {
+      if (!rel || rel === '.') continue
+      if (rt.ignoreEngine.isIgnored(rel, false)) continue
+      try {
+        const abs = resolveLocalPath(project.localPath, rel)
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          candidates.add(rel)
+        }
+      } catch {
+        // skip missing or invalid files
+      }
+    }
+
+    if (candidates.size === 0) {
+      return { queuedCount: 0 }
+    }
+
+    if (this.sftp.getState(projectId).state !== 'connected') {
+      await this.sftp.connect(project)
+    }
+    if (rt.queue.getStatus().paused) {
+      rt.queue.setPaused(false)
+    }
+
+    for (const rel of candidates) {
+      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
+    }
+
+    this.pushLog(projectId, {
+      direction: 'system',
+      level: 'info',
+      message: `SVN r${revision} → SFTP：已将 ${candidates.size} 个文件加入上传队列`
     })
 
     return { queuedCount: candidates.size }

@@ -4,6 +4,7 @@ import {
   Code2,
   FolderOpen,
   GitBranch,
+  Layers,
   Link2,
   Maximize2,
   Minimize2,
@@ -44,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
     settings,
     activeView,
     gitStatusByProject,
+    svnStatusByProject,
     gitShieldBannerByProject,
     updateState,
     setActiveView,
@@ -61,6 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
   } = useAppStore()
 
   const gitStatus = project ? gitStatusByProject[project.id] : undefined
+  const svnStatus = project ? svnStatusByProject[project.id] : undefined
   const gitShieldMsg = project ? gitShieldBannerByProject[project.id] : null
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -231,10 +234,35 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                     }`}
                   >
                     <GitBranch className="w-3 h-3 text-ios-blue" />
-                    <span>{gitStatus?.isRepo ? gitStatus.branch : 'Git'}</span>
+                    <span className="max-w-[72px] truncate">
+                      {gitStatus?.isRepo ? gitStatus.branch : 'Git'}
+                    </span>
                     {gitStatus?.isRepo && gitStatus.totalChanges > 0 && (
                       <span className="px-1.5 py-0 rounded-full bg-ios-blue text-white text-[10px] leading-4">
                         {gitStatus.totalChanges}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => setActiveView('svn')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
+                      activeView === 'svn'
+                        ? 'bg-ios-card text-ios-label shadow-ios-pill'
+                        : 'text-ios-secondary hover:text-ios-label'
+                    }`}
+                    title={
+                      svnStatus?.isWorkingCopy
+                        ? `SVN: ${svnStatus.url ?? svnStatus.branchLabel}${svnStatus.revision ? ` (r${svnStatus.revision})` : ''}`
+                        : 'SVN 版本控制与 Diff 对比'
+                    }
+                  >
+                    <Layers className="w-3 h-3 text-ios-orange" />
+                    <span className="max-w-[72px] truncate">
+                      {svnStatus?.isWorkingCopy ? svnStatus.branchLabel : 'SVN'}
+                    </span>
+                    {svnStatus?.isWorkingCopy && svnStatus.totalChanges > 0 && (
+                      <span className="px-1.5 py-0 rounded-full bg-ios-orange text-white text-[10px] leading-4">
+                        {svnStatus.totalChanges}
                       </span>
                     )}
                   </button>

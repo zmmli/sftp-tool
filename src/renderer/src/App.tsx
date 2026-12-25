@@ -19,6 +19,7 @@ import { ProjectModal } from './components/ProjectModal'
 import { ProjectSidebar } from './components/ProjectSidebar'
 import { ProjectTransferModal } from './components/ProjectTransferModal'
 import { SshTerminalWorkspace } from './components/SshTerminalWorkspace'
+import { SvnWorkspace } from './components/SvnWorkspace'
 import { TopBar } from './components/TopBar'
 import { isRemoteSyncProtocol } from '@shared/types'
 import { UpdateModal } from './components/UpdateModal'
@@ -79,7 +80,9 @@ export default function App(): React.ReactElement {
 
         <main className="flex-1 min-w-0 flex flex-col min-h-0 p-3 gap-3">
           {activeProject ? (
-            activeView === 'git' || (isGitOnly && activeView !== 'editor') ? (
+            activeView === 'svn' ? (
+              <SvnWorkspace project={activeProject} status={activeStatus} />
+            ) : activeView === 'git' || (isGitOnly && activeView !== 'editor') ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
               <EditorWorkspace project={activeProject} status={activeStatus} />

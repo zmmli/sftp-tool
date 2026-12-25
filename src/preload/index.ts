@@ -37,6 +37,12 @@ import type {
   SftpConnectionConfig,
   SshTerminalState,
   SshTerminalStatus,
+  SvnCredentials,
+  SvnDiffResult,
+  SvnLogEntry,
+  SvnResolveAccept,
+  SvnSafeOpResult,
+  SvnStatusResult,
   SyncLogEntry,
   UpdateState
 } from '../shared/types'
@@ -314,6 +320,68 @@ export const api = {
     ipcRenderer.invoke('git:upload-selected', projectId, relPaths),
   gitUploadCommitToSftp: (projectId: string, commitHash: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('git:upload-commit', projectId, commitHash),
+
+  // SVN Operations
+  svnStatus: (projectId: string): Promise<SvnStatusResult> =>
+    ipcRenderer.invoke('svn:status', projectId),
+  svnCheckout: (
+    projectId: string,
+    repoUrl: string,
+    credentials?: SvnCredentials
+  ): Promise<SvnSafeOpResult> => ipcRenderer.invoke('svn:checkout', projectId, repoUrl, credentials),
+  svnUpdate: (projectId: string, credentials?: SvnCredentials): Promise<SvnSafeOpResult> =>
+    ipcRenderer.invoke('svn:update', projectId, credentials),
+  svnAdd: (projectId: string, paths: string[]): Promise<SvnStatusResult> =>
+    ipcRenderer.invoke('svn:add', projectId, paths),
+  svnRevert: (
+    projectId: string,
+    items: Array<{ path: string; unversioned?: boolean }>
+  ): Promise<SvnStatusResult> => ipcRenderer.invoke('svn:revert', projectId, items),
+  svnCommit: (
+    projectId: string,
+    message: string,
+    paths?: string[],
+    credentials?: SvnCredentials
+  ): Promise<{ output: string }> =>
+    ipcRenderer.invoke('svn:commit', projectId, message, paths, credentials),
+  svnCleanup: (projectId: string): Promise<string> => ipcRenderer.invoke('svn:cleanup', projectId),
+  svnResolve: (
+    projectId: string,
+    relPath: string,
+    accept: SvnResolveAccept
+  ): Promise<SvnStatusResult> => ipcRenderer.invoke('svn:resolve', projectId, relPath, accept),
+  svnLog: (
+    projectId: string,
+    limit?: number,
+    credentials?: SvnCredentials
+  ): Promise<SvnLogEntry[]> => ipcRenderer.invoke('svn:log', projectId, limit, credentials),
+  svnFileDiff: (projectId: string, relPath: string): Promise<SvnDiffResult> =>
+    ipcRenderer.invoke('svn:diff', projectId, relPath),
+  svnRevisionFileDiff: (
+    projectId: string,
+    revision: string,
+    repoPath: string,
+    displayPath?: string,
+    copyFromPath?: string,
+    copyFromRev?: string
+  ): Promise<SvnDiffResult> =>
+    ipcRenderer.invoke(
+      'svn:revision-diff',
+      projectId,
+      revision,
+      repoPath,
+      displayPath,
+      copyFromPath,
+      copyFromRev
+    ),
+  svnUploadChangesToSftp: (projectId: string): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('svn:upload-changes', projectId),
+  svnUploadRevisionToSftp: (
+    projectId: string,
+    revision: string,
+    relPaths: string[]
+  ): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('svn:upload-revision', projectId, revision, relPaths),
 
   // Built-in SSH Terminal
   sshStatus: (projectId: string): Promise<SshTerminalStatus> =>

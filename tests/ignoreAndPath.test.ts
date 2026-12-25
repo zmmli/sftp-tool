@@ -56,6 +56,8 @@ describe('IgnoreEngine', () => {
 
     // Hardcoded ignores
     expect(engine.isIgnored('.git/HEAD')).toBe(true)
+    expect(engine.isIgnored('.svn/wc.db')).toBe(true)
+    expect(engine.isIgnored('.svn/pristine/ab/abc.svn-base')).toBe(true)
     expect(engine.isIgnored('src/app.ts.tmp')).toBe(true)
     expect(engine.isIgnored('src/app.ts.tmp.12345')).toBe(true)
     expect(engine.isIgnored('src/.#app.ts')).toBe(true)

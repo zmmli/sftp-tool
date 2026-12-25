@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./resources/icon.png" alt="SFTP Auto-Sync Logo" width="88" height="88" />
-  <h1>SFTP Auto-Sync｜SFTP / FTP 自动同步与远程开发工具</h1>
-  <p><strong>面向 AI 辅助开发的跨平台（Windows / macOS）SFTP / FTP / SMB 同步、纯 Git 本地管理、Sublime 代码编辑与 SSH 终端一体化桌面工具</strong></p>
+  <h1>SFTP Auto-Sync｜SFTP / FTP / SMB 自动同步与远程开发工具</h1>
+  <p><strong>面向 AI 辅助开发的跨平台（Windows / macOS）SFTP / FTP / SMB 同步、Git / SVN 本地管理、Sublime 代码编辑与 SSH 终端一体化桌面工具</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6?style=flat-square" alt="Windows | macOS" />
@@ -93,11 +93,11 @@
   - 左侧展示完整项目文件层级树，右键支持新建文件/文件夹、重命名、删除、复制路径、对比远程、立即上传与加入忽略规则；
   - 右侧多标签编辑支持主流编程语言语法高亮、代码折叠与查找替换，图片文件可直接预览；
   - 打开 Markdown 文档自动开启实时分屏预览、目录大纲、截图粘贴自动保存与自定义图片重命名模板。
-- **Git 版本管理与同步保护**：
-  - 支持「纯 Git 本地模式」（无需连接服务器，直接选择本地文件夹使用内置 Git 与编辑器）；
-  - 支持分支切换/新建/合并/删除、冲突识别与中止合并、`Fetch / Pull (--rebase) / Push (--force-with-lease / --tags)`、储藏管理（Stash）、标签管理（Tag）、远程仓库与提交身份配置；
-  - 支持提交历史搜索与分页、文件级高亮 Diff、Revert / Reset / Cherry-pick 以及变更/提交文件**多选上传**；
-  - 切分支、拉取、合并与回退前自动暂停上传队列防止误刷服务器，顶部「连接 / 断开连接」与「监听」开关彻底解耦。
+- **Git / SVN 版本管理与同步保护**：
+  - 支持「纯 Git / 本地模式」（无需连接服务器，直接选择本地文件夹使用内置 Git / SVN 与编辑器）；
+  - **Git**：支持分支切换/新建/合并/删除、冲突识别与中止合并、`Fetch / Pull (--rebase) / Push (--force-with-lease / --tags)`、储藏管理（Stash）、标签管理（Tag）、远程仓库与提交身份配置、提交历史搜索与分页、文件级高亮 Diff、Revert / Reset / Cherry-pick 以及变更/提交文件**多选上传**；
+  - **SVN**：支持 `Checkout / Update / Add / Commit / Revert / Cleanup`、行内冲突解决、会话凭证、工作副本与历史修订高亮双栏 Diff，并自动忽略 `.svn/` 目录；
+  - 切分支、拉取、合并、回退与 `SVN Update / Checkout` 前自动暂停上传队列防止误刷服务器，顶部「连接 / 断开连接」与「监听」开关彻底解耦。
 - **内置交互式 SSH 终端（仅 SFTP 项目）**：
   - 基于 `xterm.js` + `ssh2` 的完整 PTY 远程终端，支持 ANSI 色彩、自动 `cd` 至项目远程目录、快捷命令、字号缩放与跨视图后台保活。
 - **项目配置导入 / 导出（跨机迁移 & 团队协作）**：

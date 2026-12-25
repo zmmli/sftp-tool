@@ -295,6 +295,79 @@ export interface GitSafeOpResult {
   message: string
 }
 
+export type SvnResolveAccept = 'working' | 'base' | 'mine-full' | 'theirs-full'
+
+export interface SvnCredentials {
+  username?: string
+  password?: string
+}
+
+export interface SvnChangeItem {
+  path: string
+  status: string
+  propsStatus?: string
+  unversioned: boolean
+  deleted: boolean
+  conflicted: boolean
+  copied?: boolean
+  revision?: string
+}
+
+export interface SvnStatusResult {
+  isWorkingCopy: boolean
+  svnAvailable: boolean
+  url?: string
+  repositoryRoot?: string
+  relativeUrl?: string
+  branchLabel: string
+  revision?: string
+  lastChangedRev?: string
+  lastChangedAuthor?: string
+  changes: SvnChangeItem[]
+  unversioned: SvnChangeItem[]
+  totalChanges: number
+  hasConflicts: boolean
+  error?: string
+}
+
+export interface SvnLogChangedPath {
+  action: string
+  path: string
+  repoPath: string
+  copyFromPath?: string
+  copyFromRev?: string
+  kind?: 'file' | 'dir'
+  inWorkingCopy: boolean
+}
+
+export interface SvnLogEntry {
+  revision: string
+  author: string
+  dateIso: string
+  relativeTime: string
+  subject: string
+  message: string
+  changedPaths: SvnLogChangedPath[]
+}
+
+export interface SvnDiffResult {
+  path: string
+  isBinary: boolean
+  tooLarge: boolean
+  reason?: string
+  oldLabel: string
+  newLabel: string
+  identical: boolean
+  rows: DiffLineItem[]
+}
+
+export interface SvnSafeOpResult {
+  ok: boolean
+  output: string
+  sftpAutoPaused: boolean
+  message: string
+}
+
 export type UpdateStatus =
   | 'idle'
   | 'checking'
@@ -407,6 +480,7 @@ export interface AppSettings {
 
 export const DEFAULT_IGNORE_PATTERNS: string[] = [
   '.git/',
+  '.svn/',
   'node_modules/',
   'dist/',
   'build/',

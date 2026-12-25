@@ -5,6 +5,8 @@ import ignore, { type Ignore } from 'ignore'
 const HARDCODED_SAFE_IGNORES = [
   '.git/',
   '.git/**',
+  '.svn/',
+  '.svn/**',
   '*.tmp',
   '*.swp',
   '*.swo',

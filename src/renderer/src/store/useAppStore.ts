@@ -11,6 +11,7 @@ import type {
   ProjectRuntimeStatus,
   QueueTaskSnapshot,
   RemoteSyncDiffItem,
+  SvnStatusResult,
   SyncLogEntry,
   UpdateState
 } from '@shared/types'
@@ -33,9 +34,10 @@ interface AppStore {
   downloadProgressByProject: Record<string, DownloadProgressPayload | null>
   localRefreshTick: number
   remoteRefreshTick: number
-  activeView: 'files' | 'editor' | 'git' | 'terminal'
+  activeView: 'files' | 'editor' | 'git' | 'svn' | 'terminal'
   activeEditorPathByProject: Record<string, string | null>
   gitStatusByProject: Record<string, GitStatusResult>
+  svnStatusByProject: Record<string, SvnStatusResult>
   gitShieldBannerByProject: Record<string, string | null>
   updateState: UpdateState | null
   updateModalOpen: boolean
@@ -91,10 +93,11 @@ interface AppStore {
   showToast: (type: ToastMessage['type'], text: string) => void
   bumpLocalRefresh: () => void
   bumpRemoteRefresh: () => void
-  setActiveView: (view: 'files' | 'editor' | 'git' | 'terminal') => void
+  setActiveView: (view: 'files' | 'editor' | 'git' | 'svn' | 'terminal') => void
   openFileInEditor: (projectId: string, relPath: string | null) => void
   updateProjectRemotePath: (projectId: string, remotePath: string) => Promise<void>
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
+  refreshSvnStatus: (projectId: string) => Promise<SvnStatusResult | null>
   setGitShieldBanner: (projectId: string, message: string | null) => void
   openUpdateModal: () => void
   closeUpdateModal: () => void
@@ -127,6 +130,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeView: 'files',
   activeEditorPathByProject: {},
   gitStatusByProject: {},
+  svnStatusByProject: {},
   gitShieldBannerByProject: {},
   updateState: null,
   updateModalOpen: false,
@@ -185,6 +189,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const st = await window.sftpApi.gitStatus(projectId)
       set((s) => ({
         gitStatusByProject: { ...s.gitStatusByProject, [projectId]: st }
+      }))
+      return st
+    } catch {
+      return null
+    }
+  },
+  refreshSvnStatus: async (projectId) => {
+    try {
+      const st = await window.sftpApi.svnStatus(projectId)
+      set((s) => ({
+        svnStatusByProject: { ...s.svnStatusByProject, [projectId]: st }
       }))
       return st
     } catch {
@@ -258,6 +273,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (get().selectedProjectId === projectId) {
           set((s) => ({ localRefreshTick: s.localRefreshTick + 1 }))
           void get().refreshGitStatus(projectId)
+          void get().refreshSvnStatus(projectId)
         }
       }),
       api.onRemoteChanged(({ projectId }) => {
@@ -313,6 +329,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       badgesByProject: { ...s.badgesByProject, [projectId]: badges }
     }))
     void get().refreshGitStatus(projectId)
+    void get().refreshSvnStatus(projectId)
   },
 
   openNewProjectModal: () => set({ projectModalOpen: true, editingProject: null }),

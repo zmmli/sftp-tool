@@ -8,7 +8,9 @@ import type {
   ProjectExportRequest,
   ProjectInput,
   SaveMarkdownImageRequest,
-  SftpConnectionConfig
+  SftpConnectionConfig,
+  SvnCredentials,
+  SvnResolveAccept
 } from '../shared/types'
 import { resolveLocalPath } from './services/pathUtils'
 import type { SyncOrchestrator } from './services/syncOrchestrator'
@@ -377,6 +379,72 @@ export function registerIpcHandlers(
   )
   ipcMain.handle('git:upload-commit', (_e, projectId: string, commitHash: string) =>
     orchestrator.gitUploadCommitToSftp(projectId, commitHash)
+  )
+
+  // SVN Operations
+  ipcMain.handle('svn:status', (_e, projectId: string) => orchestrator.svnStatus(projectId))
+  ipcMain.handle(
+    'svn:checkout',
+    (_e, projectId: string, repoUrl: string, credentials?: SvnCredentials) =>
+      orchestrator.svnCheckout(projectId, repoUrl, credentials)
+  )
+  ipcMain.handle('svn:update', (_e, projectId: string, credentials?: SvnCredentials) =>
+    orchestrator.svnUpdate(projectId, credentials)
+  )
+  ipcMain.handle('svn:add', (_e, projectId: string, paths: string[]) =>
+    orchestrator.svnAdd(projectId, paths)
+  )
+  ipcMain.handle(
+    'svn:revert',
+    (_e, projectId: string, items: Array<{ path: string; unversioned?: boolean }>) =>
+      orchestrator.svnRevert(projectId, items)
+  )
+  ipcMain.handle(
+    'svn:commit',
+    (_e, projectId: string, message: string, paths?: string[], credentials?: SvnCredentials) =>
+      orchestrator.svnCommit(projectId, message, paths, credentials)
+  )
+  ipcMain.handle('svn:cleanup', (_e, projectId: string) => orchestrator.svnCleanup(projectId))
+  ipcMain.handle(
+    'svn:resolve',
+    (_e, projectId: string, relPath: string, accept: SvnResolveAccept) =>
+      orchestrator.svnResolve(projectId, relPath, accept)
+  )
+  ipcMain.handle(
+    'svn:log',
+    (_e, projectId: string, limit?: number, credentials?: SvnCredentials) =>
+      orchestrator.svnLog(projectId, limit, credentials)
+  )
+  ipcMain.handle('svn:diff', (_e, projectId: string, relPath: string) =>
+    orchestrator.svnFileDiff(projectId, relPath)
+  )
+  ipcMain.handle(
+    'svn:revision-diff',
+    (
+      _e,
+      projectId: string,
+      revision: string,
+      repoPath: string,
+      displayPath?: string,
+      copyFromPath?: string,
+      copyFromRev?: string
+    ) =>
+      orchestrator.svnRevisionFileDiff(
+        projectId,
+        revision,
+        repoPath,
+        displayPath,
+        copyFromPath,
+        copyFromRev
+      )
+  )
+  ipcMain.handle('svn:upload-changes', (_e, projectId: string) =>
+    orchestrator.svnUploadChangesToSftp(projectId)
+  )
+  ipcMain.handle(
+    'svn:upload-revision',
+    (_e, projectId: string, revision: string, relPaths: string[]) =>
+      orchestrator.svnUploadRevisionToSftp(projectId, revision, relPaths)
   )
 
   // Built-in SSH Terminal
