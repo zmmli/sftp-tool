@@ -49,7 +49,7 @@ describe('local SVN ignores', () => {
     expect(() => rules.checkTargets(status, ['gone'], 'commit')).toThrow()
   })
 
-  it('keeps rules local to a project and its directory across restarts and edits', () => {
+  it('shares rules in the same directory across restarts and edits', () => {
     const dir = tempDir()
     const store = new ProjectStore(dir, cipher)
     const input = {
@@ -63,7 +63,7 @@ describe('local SVN ignores', () => {
     const reopened = new ProjectStore(dir, cipher)
     expect(reopened.getSvnIgnoredPaths(project.id)).toEqual(['local.ini'])
     expect(reopened.getProjectPublic(project.id)).not.toHaveProperty('svnIgnoredPaths')
-    expect(reopened.getSvnIgnoredPaths(reopened.saveProject(input).id)).toEqual([])
+    expect(reopened.getSvnIgnoredPaths(reopened.saveProject(input).id)).toEqual(['local.ini'])
     if (process.platform === 'win32') {
       reopened.saveProject({ ...project, localPath: project.localPath.toUpperCase() })
       expect(reopened.getSvnIgnoredPaths(project.id)).toEqual(['local.ini'])
@@ -165,6 +165,58 @@ describe('local SVN ignores', () => {
       expect(svn('info', '--show-item', 'revision', '^/').trim()).toBe('3')
       expect(svn('cat', pegFile + '@')).toBe('ok')
       expect(svn('cat', '^/src/local.ini')).toBe('original')
+      expect((await sync.svnStatus(id)).totalChanges).toBe(0)
+    } finally {
+      await sync.shutdown()
+    }
+  })
+
+  it.runIf(hasSvn)('protects root and nested ignore properties without hiding normal edits', async () => {
+    const wc = tempDir()
+    const repo = tempDir()
+    execFileSync('svnadmin', ['create', repo], { windowsHide: true })
+    const svn = (...args: string[]) => execFileSync('svn', ['--non-interactive', ...args], {
+      cwd: wc, encoding: 'utf8', windowsHide: true
+    })
+    const sync = new SyncOrchestrator(new ProjectStore(tempDir(), cipher))
+    try {
+      const project = sync.saveProject({
+        name: 'svn', localPath: wc, remotePath: '',
+        sftp: { protocol: 'svn', host: '', port: 0, username: '', authType: 'password' },
+        sync: { ...DEFAULT_SYNC_CONFIG, autoWatch: false }
+      })
+      const { id } = project
+      const smb = sync.saveProject({ ...project, id: undefined, name: 'smb', remotePath: tempDir(),
+        sftp: { ...project.sftp, protocol: 'smb' } })
+      await sync.svnCheckout(id, pathToFileURL(repo).href)
+      svn('mkdir', 'src')
+      svn('propset', 'svn:ignore', '*.old', 'src')
+      svn('ci', '-m', 'initial', 'src')
+      svn('propset', 'svn:global-ignores', '*.log', '.')
+      svn('propdel', 'svn:ignore', 'src')
+      fs.writeFileSync(path.join(wc, 'src/code.txt'), 'content')
+      const result = await sync.svnStatus(id)
+      expect(result.totalChanges).toBe(1)
+      expect(result.changes).toEqual([])
+      await expect(sync.svnCommit(id, 'stale', ['.'])).rejects.toThrow()
+      await expect(sync.svnCommit(id, 'stale', ['src'])).rejects.toThrow()
+      await sync.svnSetIgnored(smb.id, ['src/code.txt'], true)
+      expect((await sync.svnStatus(id)).totalChanges).toBe(0)
+      await sync.svnSetIgnored(id, ['src/code.txt'], false)
+      expect((await sync.svnStatus(smb.id)).ignoredPaths).toEqual([])
+      svn('propset', 'test:flag', 'yes', 'src')
+      const mixed = await sync.svnStatus(id)
+      expect(mixed.changes).toMatchObject([{ path: 'src', commitBlocked: expect.stringMatching(/忽略/) }])
+      await expect(sync.svnCommit(id, 'mixed', ['src'])).rejects.toThrow(/忽略/)
+      await sync.svnCommit(id, 'only file', ['src/code.txt'])
+      expect(svn('cat', '^/src/code.txt')).toBe('content')
+      expect(svn('propget', 'svn:ignore', '^/src').trim()).toBe('*.old')
+      expect(svn('proplist', '^/')).not.toContain('svn:global-ignores')
+      expect(svn('propget', 'svn:global-ignores', '.').trim()).toBe('*.log')
+      svn('propset', 'svn:ignore', '*.old', 'src')
+      svn('update', 'src') // The child commit advanced the directory revision in the repository.
+      await sync.svnCommit(id, 'custom only', ['src'])
+      expect(svn('propget', 'test:flag', '^/src').trim()).toBe('yes')
       expect((await sync.svnStatus(id)).totalChanges).toBe(0)
     } finally {
       await sync.shutdown()

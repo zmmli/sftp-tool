@@ -99,6 +99,7 @@ interface AppStore {
   updateProjectRemotePath: (projectId: string, remotePath: string) => Promise<void>
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
   refreshSvnStatus: (projectId: string) => Promise<SvnStatusResult | null>
+  setGitIgnored: (projectId: string, paths: string[], ignored: boolean) => Promise<GitStatusResult>
   setSvnIgnored: (projectId: string, paths: string[], ignored: boolean) => Promise<SvnStatusResult>
   setGitShieldBanner: (projectId: string, message: string | null) => void
   openUpdateModal: () => void
@@ -125,13 +126,40 @@ function projectSelection(state: AppStore, projects: ProjectConfig[], id: string
   const roots = new Map(projects.map((p) => [p.id, p.localPath]))
   const changed = state.projects.filter((p) => roots.get(p.id) !== p.localPath)
   if (!changed.length) return selection
+  const gitStatusByProject = { ...state.gitStatusByProject }
   const svnStatusByProject = { ...state.svnStatusByProject }
   const activeEditorPathByProject = { ...state.activeEditorPathByProject }
   for (const p of changed) {
+    delete gitStatusByProject[p.id]
     delete svnStatusByProject[p.id]
     delete activeEditorPathByProject[p.id]
   }
-  return { ...selection, svnStatusByProject, activeEditorPathByProject }
+  return { ...selection, gitStatusByProject, svnStatusByProject, activeEditorPathByProject }
+}
+
+// ProjectStore supplies resolved roots. A single status snapshot belongs to every
+// project with that root, even if the protocol and upload settings differ.
+function rootKey(project: ProjectConfig): string {
+  return window.sftpApi.platform === 'win32' ? project.localPath.toLowerCase() : project.localPath
+}
+
+const requests = new Map<string, number>()
+
+function statusRequest(state: AppStore, id: string, vcs: 'git' | 'svn') {
+  const project = state.projects.find((p) => p.id === id)
+  const root = project && rootKey(project)
+  const key = vcs + ':' + root
+  const version = (requests.get(key) ?? 0) + 1
+  requests.set(key, version)
+  return function update<T>(projects: ProjectConfig[], cache: Record<string, T>, result: T, mutation = false) {
+    if (!root || !projects.some((p) => p.id === id && rootKey(p) === root)) return cache
+    // A completed rule edit supersedes reads started while the edit was pending.
+    if (mutation) requests.set(key, (requests.get(key) ?? 0) + 1)
+    else if (requests.get(key) !== version) return cache
+    const next = { ...cache }
+    for (const p of projects) if (rootKey(p) === root) next[p.id] = result
+    return next
+  }
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -214,9 +242,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   refreshGitStatus: async (projectId) => {
     try {
+      const update = statusRequest(get(), projectId, 'git')
       const st = await window.sftpApi.gitStatus(projectId)
       set((s) => ({
-        gitStatusByProject: { ...s.gitStatusByProject, [projectId]: st }
+        gitStatusByProject: update(s.projects, s.gitStatusByProject, st)
       }))
       return st
     } catch {
@@ -225,20 +254,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   refreshSvnStatus: async (projectId) => {
     try {
+      const update = statusRequest(get(), projectId, 'svn')
       const st = await window.sftpApi.svnStatus(projectId)
       set((s) => ({
-        svnStatusByProject: { ...s.svnStatusByProject, [projectId]: st }
+        svnStatusByProject: update(s.projects, s.svnStatusByProject, st)
       }))
       return st
     } catch {
       return null
     }
   },
+  setGitIgnored: async (projectId, paths, ignored) => {
+    const update = statusRequest(get(), projectId, 'git')
+    const status = await window.sftpApi.gitSetIgnored(projectId, paths, ignored)
+    set((s) => ({ gitStatusByProject: update(s.projects, s.gitStatusByProject, status, true) }))
+    return status
+  },
   setSvnIgnored: async (projectId, paths, ignored) => {
+    const update = statusRequest(get(), projectId, 'svn')
     const status = await window.sftpApi.svnSetIgnored(projectId, paths, ignored)
-    set((s) => ({
-      svnStatusByProject: { ...s.svnStatusByProject, [projectId]: status }
-    }))
+    set((s) => ({ svnStatusByProject: update(s.projects, s.svnStatusByProject, status, true) }))
     return status
   },
   setGitShieldBanner: (projectId, message) =>

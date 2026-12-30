@@ -75,7 +75,7 @@ export default function App(): React.ReactElement {
             activeView === 'svn' ? (
               <SvnWorkspace key={workspaceKey} project={activeProject} status={activeStatus} />
             ) : activeView === 'git' ? (
-              <GitWorkspace project={activeProject} status={activeStatus} />
+              <GitWorkspace key={workspaceKey} project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
               <EditorWorkspace key={workspaceKey} project={activeProject} status={activeStatus} />
             ) : activeView === 'terminal' && isSftp ? (

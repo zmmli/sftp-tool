@@ -152,7 +152,7 @@ export class WatchEngine extends EventEmitter {
     const delay = Math.max(100, this.project.sync.debounceMs || 350)
     const timer = setTimeout(() => {
       this.debounceTimers.delete(rel)
-      this.uploadQueue.enqueue(rel, 'upload')
+      if (!this.ignoreEngine.isIgnored(rel, false)) this.uploadQueue.enqueue(rel, 'upload')
     }, delay)
 
     this.debounceTimers.set(rel, timer)
@@ -163,6 +163,10 @@ export class WatchEngine extends EventEmitter {
     if (!rel) return
 
     this.scheduleLocalTreeNotify()
+    if (rel === '.gitignore' && this.project.sync.useGitignore) {
+      this.ignoreEngine.reload()
+      this.emitLog('info', '检测到 .gitignore 变动，已热重载忽略规则')
+    }
     if (this.ignoreEngine.isIgnored(rel, false)) return
     if (this.isSuppressed(rel)) return
 

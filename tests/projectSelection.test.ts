@@ -60,3 +60,26 @@ it('drops the previous file and SVN selection when the project root changes', as
   expect(state.activeEditorPathByProject.current).toBeUndefined()
   expect(state.svnStatusByProject.current).toBeUndefined()
 })
+
+it('updates both VCS caches by directory and rejects delayed status responses', async () => {
+  const sibling = { ...project, id: 'smb', localPath: '/WC', sftp: { ...project.sftp, protocol: 'smb' as const } }
+  const other = { ...project, id: 'other', localPath: '/wc/child' }
+  const git = { ignoredPaths: ['git-file'] }
+  const svn = { ignoredPaths: ['svn-file'] }
+  let resolveRead!: (status: object) => void
+  vi.stubGlobal('window', { sftpApi: {
+    platform: 'win32',
+    gitStatus: () => new Promise((resolve) => { resolveRead = resolve }),
+    gitSetIgnored: async () => git,
+    svnSetIgnored: async () => svn
+  } })
+  useAppStore.setState({ projects: [project, sibling, other] })
+  const store = useAppStore.getState()
+  const pending = store.refreshGitStatus(project.id)
+  await store.setGitIgnored(sibling.id, git.ignoredPaths, true)
+  await store.setSvnIgnored(project.id, svn.ignoredPaths, true)
+  resolveRead({ ignoredPaths: [] })
+  await pending
+  expect(useAppStore.getState().gitStatusByProject).toEqual({ current: git, smb: git })
+  expect(useAppStore.getState().svnStatusByProject).toEqual({ current: svn, smb: svn })
+})

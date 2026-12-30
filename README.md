@@ -29,7 +29,7 @@
 
 - **最新版下载地址**：[https://github.com/zmmli/sftp-tool/releases/latest](https://github.com/zmmli/sftp-tool/releases/latest)
 - **历史版本列表**：[https://github.com/zmmli/sftp-tool/releases](https://github.com/zmmli/sftp-tool/releases)
-- **更新说明**：[v1.3.1 相比 v1.3.0 的变化](./RELEASE_NOTES.md)
+- **更新说明**：[v1.3.2 相比 v1.3.1 的变化](./RELEASE_NOTES.md)
 
 | 安装包类型 | 文件名格式 | 说明 |
 | :--- | :--- | :--- |
@@ -107,8 +107,10 @@
   - 新建项目时可直接选择「Git」或「SVN」，无需配置文件同步服务器。SVN 支持打开已有工作副本，也可选择空目录后在 SVN 工作区检出。旧版 Git 项目可通过「编辑项目」切换工作模式；
   - **Git**：支持分支切换/新建/合并/删除、冲突识别与中止合并、`Fetch / Pull (--rebase) / Push (--force-with-lease / --tags)`、储藏管理（Stash）、标签管理（Tag）、远程仓库与提交身份配置、提交历史搜索与分页、文件级高亮 Diff、Revert / Reset / Cherry-pick 以及变更/提交文件**多选上传**；
   - **SVN**：支持 `Checkout / Update / Add / Commit / Revert / Cleanup`、行内冲突解决、会话凭证、工作副本与历史修订高亮双栏 Diff，并自动忽略 `.svn/` 目录；
-  - **SVN 忽略变更**：在变更行点击划线眼睛图标，或勾选后点击「忽略选中」。目录规则覆盖子项。展开「已忽略」可逐项或全部取消。规则按项目保存在本机，重启后仍生效，更换项目本地目录后清空。忽略项跳过 SVN 添加、提交和 SVN 工作区的所有上传入口，冲突仍会显示。历史修订上传按修订中的路径选择文件，上传的是当前本地内容。
-  - **文件同步与 SVN 忽略相互独立**。SVN 忽略保留本地修改，不写入 `svn:ignore`。如果本机配置也需要排除在监听上传和普通文件同步之外，请另行设置文件同步忽略规则。
+  - **Git / SVN 本机忽略**。点击变更行的划线眼睛图标，或使用「批量忽略文件或目录」（Git）和「忽略选中」（SVN）。目录规则覆盖子项。展开「已忽略」可逐项或全部取消。相同本地目录的项目共享规则，Git 和 SVN 分开保存。升级时自动合并同目录的旧 SVN 规则。更换项目目录后使用新目录的规则，原目录的规则保留在本机，不随项目导出。
+  - **提交和上传**。忽略项跳过对应工作区的添加或暂存、提交及上传，冲突仍会显示。历史上传使用选中路径的当前本地内容。已暂存的 Git 忽略项需要先取消暂存或取消忽略才能提交。Git 的「添加到 .gitignore」会修改仓库文件，仅适用于未跟踪文件。自动暂存并提交会跳过未暂存的 `.gitignore`，需要共享时可手动暂存。
+  - **TortoiseSVN 忽略属性**。仅修改 `svn:ignore` 或 `svn:global-ignores` 的目录不显示、不计数、不提交。若同一目录还有其他属性变动或无法读取属性，将显示原因并禁止勾选，子文件仍可独立提交。本应用不会还原本地属性或改变其他客户端的提交行为。
+  - **文件同步与 Git / SVN 本机忽略相互独立**。本机忽略保留本地修改，不写入 `.gitignore` 或 `svn:ignore`。如果本机配置也需要排除在监听上传和普通文件同步之外，请另行设置文件同步忽略规则。
   - 切分支、拉取、合并、回退与 `SVN Update / Checkout` 前自动暂停上传队列防止误刷服务器，顶部「连接 / 断开连接」与「监听」开关彻底解耦。
 - **内置交互式 SSH 终端（仅 SFTP 项目）**：
   - 基于 `xterm.js` + `ssh2` 的完整 PTY 远程终端，支持 ANSI 色彩、自动 `cd` 至项目远程目录、快捷命令、字号缩放与跨视图后台保活。
@@ -127,10 +129,10 @@
 仓库使用 [GitHub Actions 发布工作流](./.github/workflows/release.yml)。提交 PR 不会自动发布安装包。
 
 1. 同步更新 `package.json` 与 `package-lock.json` 的项目版本号，按上一个版本标签核对差异并编写 `RELEASE_NOTES.md`。测试通过后将变更合并到 `main`。
-2. 维护者在已合并的发布提交上创建并推送与版本号一致的标签。以 v1.3.1 为例
+2. 维护者在已合并的发布提交上创建并推送与版本号一致的标签。以 v1.3.2 为例
    ```powershell
-   git tag v1.3.1
-   git push origin v1.3.1
+   git tag v1.3.2
+   git push origin v1.3.2
    ```
 3. GitHub Actions 会自动在 Windows 与 macOS 环境完成类型检查、自动化测试与双平台打包，并将 **Windows NSIS 安装版 / 绿色便携版** 与 **macOS Apple Silicon / Intel `.dmg` / `.zip`** 自动发布到 [GitHub Releases](https://github.com/zmmli/sftp-tool/releases)。
 

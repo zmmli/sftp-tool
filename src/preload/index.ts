@@ -204,6 +204,8 @@ export const api = {
     ipcRenderer.invoke('queue:clear-failed', projectId),
 
   // Git Operations
+  gitSetIgnored: (projectId: string, paths: string[], ignored: boolean): Promise<GitStatusResult> =>
+    ipcRenderer.invoke('git:set-ignored', projectId, paths, ignored),
   gitStatus: (projectId: string): Promise<GitStatusResult> =>
     ipcRenderer.invoke('git:status', projectId),
   gitInit: (projectId: string): Promise<string> => ipcRenderer.invoke('git:init', projectId),

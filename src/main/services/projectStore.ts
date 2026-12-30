@@ -14,6 +14,22 @@ import {
   type SftpConnectionConfig
 } from '../../shared/types'
 import { normalizeRemotePath, normalizeSmbPath } from './pathUtils'
+import { pathKey } from './vcsIgnore'
+
+type Vcs = 'svn' | 'git'
+type DirectoryRules = Partial<Record<Vcs, string[]>>
+
+function directoryKey(localPath: string): string {
+  return pathKey(path.resolve(localPath).split(path.sep).join('/'))
+}
+
+function uniquePaths(paths: string[]): string[] {
+  const unique = new Map<string, string>()
+  for (const p of paths) {
+    if (typeof p === 'string' && p) unique.set(pathKey(p), p)
+  }
+  return [...unique.values()]
+}
 
 export interface SecretCipher {
   encrypt(plain: string): string
@@ -31,6 +47,7 @@ interface StoreFileSchema {
   version: number
   settings: AppSettings
   projects: StoredProjectRecord[]
+  vcsIgnoredPathsByDirectory: Record<string, DirectoryRules>
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -53,6 +70,17 @@ export class ProjectStore {
     this.filePath = path.join(storageDir, 'sftp-autosync-config.json')
     this.cipher = cipher
     this.data = this.load()
+    // Migrate all projects before the first edit so removing a shared rule is permanent.
+    let migrated = false
+    for (const project of this.data.projects) {
+      if (!Array.isArray(project.svnIgnoredPaths) || !project.localPath) continue
+      const key = directoryKey(project.localPath)
+      const rules = this.data.vcsIgnoredPathsByDirectory[key] ??= {}
+      rules.svn = uniquePaths([...(rules.svn ?? []), ...project.svnIgnoredPaths])
+      delete project.svnIgnoredPaths
+      migrated = true
+    }
+    if (migrated) this.persist()
   }
 
   private load(): StoreFileSchema {
@@ -62,6 +90,7 @@ export class ProjectStore {
         const parsed = JSON.parse(raw) as Partial<StoreFileSchema>
         return {
           version: parsed.version ?? 1,
+          vcsIgnoredPathsByDirectory: parsed.vcsIgnoredPathsByDirectory ?? {},
           settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
           projects: Array.isArray(parsed.projects) ? parsed.projects : []
         }
@@ -71,6 +100,7 @@ export class ProjectStore {
     }
     return {
       version: 1,
+      vcsIgnoredPathsByDirectory: {},
       settings: { ...DEFAULT_SETTINGS },
       projects: []
     }
@@ -173,7 +203,6 @@ export class ProjectStore {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
       name: input.name.trim(),
       localPath,
-      svnIgnoredPaths: sameDirectory ? existing.svnIgnoredPaths : undefined,
       remotePath: normalizedRemotePath,
       sftp: {
         protocol,
@@ -210,22 +239,39 @@ export class ProjectStore {
     return this.toPublicProject(record)
   }
 
-  public getSvnIgnoredPaths(id: string): string[] {
-    const paths = this.data.projects.find((p) => p.id === id)?.svnIgnoredPaths
-    return Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.length > 0) : []
+  public getIgnoredPaths(id: string, vcs: Vcs): string[] {
+    const project = this.data.projects.find((p) => p.id === id)
+    if (!project) return []
+    const paths = this.data.vcsIgnoredPathsByDirectory[directoryKey(project.localPath)]?.[vcs]
+    return Array.isArray(paths) ? [...paths] : []
   }
 
-  public setSvnIgnoredPaths(id: string, paths: string[]): void {
-    const record = this.data.projects.find((p) => p.id === id)
-    if (!record) throw new Error('项目不存在')
-    const previous = record.svnIgnoredPaths
-    record.svnIgnoredPaths = paths.length ? [...paths] : undefined
+  public setIgnoredPaths(id: string, vcs: Vcs, paths: string[]): void {
+    const project = this.data.projects.find((p) => p.id === id)
+    if (!project) throw new Error('项目不存在')
+    const key = directoryKey(project.localPath)
+    const all = this.data.vcsIgnoredPathsByDirectory
+    const previous = all[key]
+    const next = { ...previous }
+    if (paths.length) next[vcs] = uniquePaths(paths)
+    else delete next[vcs]
+    if (next.git || next.svn) all[key] = next
+    else delete all[key]
     try {
       this.persist()
     } catch (err) {
-      record.svnIgnoredPaths = previous
+      if (previous) all[key] = previous
+      else delete all[key]
       throw err
     }
+  }
+
+  public getSvnIgnoredPaths(id: string): string[] {
+    return this.getIgnoredPaths(id, 'svn')
+  }
+
+  public setSvnIgnoredPaths(id: string, paths: string[]): void {
+    this.setIgnoredPaths(id, 'svn', paths)
   }
 
   public deleteProject(id: string): boolean {

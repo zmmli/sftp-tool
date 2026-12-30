@@ -140,6 +140,26 @@ describe('SVN XML parsers & helpers', () => {
 })
 
 describe('SvnService operations & security', () => {
+  it('blocks unverified SVN properties while keeping conflicts and ordinary changes visible', async () => {
+    const dir = makeTempDir('sftp-svn-properties-')
+    const svn = new SvnService({
+      execText: async (_cwd, args) => {
+        if (args[0] === 'info') return { stdout: SAMPLE_INFO_XML, stderr: '' }
+        if (args[0] === 'status') return { stdout: [
+          '<entry path="."><wc-status item="normal" props="modified"/></entry>',
+          '<entry path="src"><wc-status item="normal" props="conflicted"/></entry>',
+          '<entry path="src/app.ts"><wc-status item="modified" props="none"/></entry>'
+        ].join(''), stderr: '' }
+        throw new Error('cannot read properties')
+      },
+      execBuffer: vi.fn()
+    })
+    const result = await svn.getStatus(dir)
+    expect(result.changes[0].commitBlocked).toMatch(/读取/)
+    expect(result.changes[1].conflicted).toBe(true)
+    expect(result.changes[2].commitBlocked).toBeUndefined()
+  })
+
   it('detects missing svn CLI gracefully', async () => {
     const dir = makeTempDir('sftp-svn-missing-')
     const executor: SvnCommandExecutor = {

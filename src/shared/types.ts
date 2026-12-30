@@ -280,6 +280,8 @@ export interface GitStatusResult {
   staged: GitChangeItem[]
   unstaged: GitChangeItem[]
   conflicted: GitChangeItem[]
+  ignoredPaths?: string[]
+  ignoredStaged?: string[]
   isMerging: boolean
   totalChanges: number
   error?: string
@@ -317,6 +319,7 @@ export interface SvnChangeItem {
   path: string
   status: string
   propsStatus?: string
+  commitBlocked?: string
   unversioned: boolean
   deleted: boolean
   conflicted: boolean

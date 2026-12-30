@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
+import os from 'os'
 import { promisify } from 'util'
 import type {
   GitBranchInfo,
@@ -349,7 +350,26 @@ export class GitService {
     if (!paths || paths.length === 0) {
       await execGit(localPath, ['add', '-A'])
     } else {
-      await execGit(localPath, ['add', '--', ...paths])
+      await this.stageExact(localPath, paths)
+    }
+  }
+
+  // Git porcelain paths are repository-relative. Do not interpret filenames as globs.
+  public async stageExact(localPath: string, paths: string[]): Promise<void> {
+    if (!paths.length) return
+    const specs = paths.map((p) => ':(top,literal)' + p)
+    if (specs.join(' ').length + specs.length * 3 < 24000) {
+      await execGit(localPath, ['add', '-A', '--', ...specs])
+      return
+    }
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sftp-git-'))
+    const file = path.join(dir, 'paths')
+    try {
+      await fsp.writeFile(file, specs.join('\0') + '\0')
+      await execGit(localPath, ['add', '-A', '--pathspec-from-file=' + file, '--pathspec-file-nul'])
+    } finally {
+      await fsp.rm(file, { force: true })
+      await fsp.rmdir(dir)
     }
   }
 
@@ -363,10 +383,11 @@ export class GitService {
       }
       return
     }
+    const specs = paths.map((p) => ':(top,literal)' + p)
     if (hasHead) {
-      await execGit(localPath, ['reset', 'HEAD', '--', ...paths])
+      await execGit(localPath, ['reset', 'HEAD', '--', ...specs])
     } else {
-      await execGit(localPath, ['rm', '--cached', '-r', '--', ...paths])
+      await execGit(localPath, ['rm', '--cached', '-r', '--', ...specs])
     }
   }
 
@@ -378,7 +399,7 @@ export class GitService {
     const untracked = items.filter((i) => i.untracked).map((i) => i.path)
 
     if (tracked.length > 0) {
-      await execGit(localPath, ['checkout', '--', ...tracked])
+      await execGit(localPath, ['checkout', '--', ...tracked.map((p) => ':(top,literal)' + p)])
     }
     for (const rel of untracked) {
       const abs = resolveLocalPath(localPath, rel)

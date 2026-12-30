@@ -254,6 +254,9 @@ export function registerIpcHandlers(
   )
 
   // Git Operations
+  ipcMain.handle('git:set-ignored', (_e, projectId: string, paths: string[], ignored: boolean) =>
+    orchestrator.gitSetIgnored(projectId, paths, ignored)
+  )
   ipcMain.handle('git:status', (_e, projectId: string) => orchestrator.gitStatus(projectId))
   ipcMain.handle('git:init', (_e, projectId: string) => orchestrator.gitInit(projectId))
   ipcMain.handle('git:stage', (_e, projectId: string, paths?: string[]) =>

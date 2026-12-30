@@ -1,3 +1,4 @@
+import { IgnoredPaths } from './IgnoredPaths'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -237,7 +238,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
   // Keep checkedPaths synced: auto-select newly modified tracked changes, preserve user's unchecks
   useEffect(() => {
     if (!svnStatus?.isWorkingCopy) return
-    const trackedPaths = svnStatus.changes.filter((c) => !c.conflicted).map((c) => c.path)
+    const trackedPaths = svnStatus.changes.filter((c) => !c.conflicted && !c.commitBlocked).map((c) => c.path)
     const allValidPaths = new Set([
       ...trackedPaths,
       ...svnStatus.unversioned.filter((u) => !u.conflicted).map((u) => u.path)
@@ -405,7 +406,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
         void handleIgnore([item.path], true)
       }}
       className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label disabled:opacity-40"
-      title="在本机忽略此路径及子项，跳过 SVN 提交和 SVN 工作区上传，不影响文件同步"
+      title="本机同目录共享，忽略此路径及子项，跳过 SVN 提交和 SVN 工作区上传，不影响文件同步"
       aria-label={`忽略变更 ${item.path}`}
     >
       <EyeOff className="w-3.5 h-3.5" />
@@ -679,8 +680,8 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
   const unversionedList = svnStatus?.unversioned ?? []
   const hasAnyChanges = trackedList.length > 0 || unversionedList.length > 0
   const ignoredPaths = svnStatus?.ignoredPaths ?? []
-  const trackedPaths = trackedList.filter((c) => !c.conflicted).map((c) => c.path)
-  const unversionedPaths = unversionedList.filter((c) => !c.conflicted).map((c) => c.path)
+  const trackedPaths = trackedList.filter((c) => !c.conflicted && !c.commitBlocked).map((c) => c.path)
+  const unversionedPaths = unversionedList.filter((c) => !c.conflicted && !c.commitBlocked).map((c) => c.path)
   const allChangePaths = [...trackedPaths, ...unversionedPaths]
   const selectedForIgnore = allChangePaths.filter((p) => p !== '.' && checkedPaths.has(p))
   const hasSessionAuth = Boolean(svnUsername.trim() || svnPassword)
@@ -864,7 +865,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                   disabled={!selectedForIgnore.length || busyOp !== null}
                   onClick={() => void handleIgnore(selectedForIgnore, true)}
                   className="text-ios-secondary hover:text-ios-label disabled:opacity-40"
-                  title="忽略已勾选的文件和子目录，仅在本机生效"
+                  title="忽略已勾选的文件和子目录，本机同目录的项目共享"
                 >
                   忽略选中
                 </button>
@@ -889,39 +890,8 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
           {leftTab === 'changes' ? (
             <>
               <div className="flex-1 overflow-y-auto p-3 space-y-4">
-                {ignoredPaths.length > 0 && (
-                  <details className="rounded-xl bg-ios-fill px-2.5 py-2 text-[11px] text-ios-secondary">
-                    <summary className="cursor-pointer font-medium text-ios-label">
-                      已忽略 ({ignoredPaths.length}) · 仅本机
-                    </summary>
-                    <div className="flex items-center justify-between gap-2 py-2">
-                      <span>路径及子项跳过 SVN 提交和 SVN 工作区内的所有上传。文件同步不受影响，冲突仍会显示。</span>
-                      {ignoredPaths.length > 1 && (
-                        <button
-                          type="button"
-                          disabled={busyOp !== null}
-                          onClick={() => void handleIgnore(ignoredPaths, false)}
-                          className="shrink-0 text-ios-blue hover:underline disabled:opacity-40"
-                        >
-                          全部取消忽略
-                        </button>
-                      )}
-                    </div>
-                    {ignoredPaths.map((path) => (
-                      <div key={path} className="flex items-center justify-between gap-2 py-1">
-                        <span className="break-all font-mono text-ios-label">{path}</span>
-                        <button
-                          type="button"
-                          disabled={busyOp !== null}
-                          onClick={() => void handleIgnore([path], false)}
-                          className="shrink-0 text-ios-blue hover:underline disabled:opacity-40"
-                        >
-                          取消忽略
-                        </button>
-                      </div>
-                    ))}
-                  </details>
-                )}
+                <IgnoredPaths vcs="SVN" ignoredPaths={ignoredPaths} busy={busyOp !== null}
+                  onRestore={(paths) => void handleIgnore(paths, false)} />
                 {!hasAnyChanges ? (
                   <div className="py-12 text-center space-y-1.5">
                     <Check className="w-7 h-7 text-ios-green mx-auto" />
@@ -974,7 +944,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                     <input
                                       type="checkbox"
                                       checked={checked}
-                                      disabled={item.conflicted}
+                                      disabled={item.conflicted || !!item.commitBlocked}
                                       onClick={(e) => e.stopPropagation()}
                                       onChange={() => toggleCheckedPath(item.path)}
                                       className="rounded border-ios-border accent-ios-blue cursor-pointer shrink-0"
@@ -985,7 +955,12 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                     >
                                       {badge.label}
                                     </span>
-                                    <span className="truncate font-mono">{item.path}</span>
+                                    <span className="truncate font-mono">{item.path === '.' ? '项目根目录' : item.path}</span>
+                                    {item.commitBlocked && (
+                                      <span className="text-ios-orange text-[11px]" title={item.commitBlocked}>
+                                        {item.commitBlocked}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="hidden group-hover:flex group-focus-within:flex items-center gap-1 shrink-0">
@@ -1112,7 +1087,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                   <input
                                     type="checkbox"
                                     checked={checked}
-                                    disabled={item.conflicted}
+                                    disabled={item.conflicted || !!item.commitBlocked}
                                     onClick={(e) => e.stopPropagation()}
                                     onChange={() => toggleCheckedPath(item.path)}
                                     className="rounded border-ios-border accent-ios-blue cursor-pointer shrink-0"
@@ -1376,7 +1351,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
               <div className="px-4 py-2.5 border-b border-ios-border flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-xs font-mono font-medium text-ios-label truncate">
-                    {selectedFile.path}
+                    {selectedFile.path === '.' ? '项目根目录' : selectedFile.path}
                   </span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-fill text-ios-secondary shrink-0 font-mono">
                     {selectedFile.kind === 'revision'

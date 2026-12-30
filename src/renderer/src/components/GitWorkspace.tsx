@@ -15,6 +15,7 @@ import {
   Copy,
   EyeOff,
   FileDiff,
+  FilePlus2,
   FilePenLine,
   GitBranch,
   GitCommitHorizontal,
@@ -52,6 +53,7 @@ import {
 import { useAppStore } from '../store/useAppStore'
 import { SideBySideDiffViewer } from './DiffViewer'
 import { GitRepoSettingsModal } from './GitRepoSettingsModal'
+import { IgnoredPaths } from './IgnoredPaths'
 import { IosSwitch } from './IosSwitch'
 
 type SelectedDiffTarget =
@@ -89,6 +91,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     svnStatusByProject,
     openEditProjectModal,
     refreshGitStatus,
+    setGitIgnored,
     setGitShieldBanner,
     openDiffModal,
     openFileInEditor,
@@ -105,6 +108,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   const [busyOp, setBusyOp] = useState<string | null>(null)
 
   // Multi-select upload state
+  const [ignoreSelection, setIgnoreSelection] = useState<Set<string> | null>(null)
   const [multiSelectMode, setMultiSelectMode] = useState(false)
   const [selectedUploadPaths, setSelectedUploadPaths] = useState<Set<string>>(new Set())
   const [selectedCommitPaths, setSelectedCommitPaths] = useState<Set<string>>(new Set())
@@ -203,6 +207,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     setMultiSelectMode(false)
     setSelectedUploadPaths(new Set())
     setSelectedCommitPaths(new Set())
+    setIgnoreSelection(null)
     setChangesQuery('')
     setHistorySearch('')
     setHistoryLimit(50)
@@ -333,6 +338,31 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     }
   }
 
+  const handleIgnore = async (paths: string[], ignored: boolean) => {
+    if (busyOp || !paths.length) return
+    if (paths.length > 1 && !window.confirm(
+      (ignored ? '忽略选中的 ' : '取消忽略 ') + paths.length + ' 个路径？本机同目录的项目将共享此更改。'
+    )) return
+    setBusyOp('ignore')
+    try {
+      const result = await setGitIgnored(project.id, paths, ignored)
+      setIgnoreSelection(null)
+      setSelectedUploadPaths(new Set())
+      setSelectedCommitPaths(new Set())
+      if (selectedFile?.kind === 'worktree' &&
+          ![...result.staged, ...result.unstaged, ...result.conflicted].some((i) => i.path === selectedFile.path)) {
+        setSelectedFile(null)
+        setDiffResult(null)
+        setDiffLoading(false)
+      }
+      showToast('success', ignored ? '已在本机忽略，同目录项目共享' : '已取消忽略')
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyOp(null)
+    }
+  }
+
   const handleAddToGitignore = async (relPath: string) => {
     try {
       const added = await window.sftpApi.gitAddToGitignore(project.id, relPath)
@@ -345,14 +375,24 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
   }
 
   const handleCommit = async (andPush: boolean) => {
+    if (busyOp || !gitStatus?.isRepo || gitStatus.conflicted.length) return
+    if (gitStatus.ignoredStaged?.length) {
+      showToast('error', '有已忽略的文件仍在暂存区，请先取消暂存或取消忽略')
+      return
+    }
     if (!commitMsg.trim()) {
       showToast('error', '请先输入提交说明 (Commit Message)')
       return
     }
     setBusyOp(andPush ? 'commit-push' : 'commit')
     try {
-      if ((gitStatus?.staged.length ?? 0) === 0 && (gitStatus?.unstaged.length ?? 0) > 0) {
-        await window.sftpApi.gitStage(project.id)
+      if (!gitStatus.staged.length && gitStatus.unstaged.length) {
+        const paths = gitStatus.unstaged.map((item) => item.path).filter((path) => !/(^|\/)\.gitignore$/.test(path))
+        if (!paths.length) {
+          showToast('info', '如需提交 .gitignore，请先手动暂存该文件')
+          return
+        }
+        await window.sftpApi.gitStage(project.id, paths)
       }
       const res = await window.sftpApi.gitCommit(project.id, commitMsg.trim(), {
         amend,
@@ -367,6 +407,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
       if (leftTab === 'history') await loadHistory()
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
+      await refreshGitStatus(project.id)
     } finally {
       setBusyOp(null)
     }
@@ -742,8 +783,8 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
 
   const handleUploadSingleFile = async (relPath: string) => {
     try {
-      await window.sftpApi.uploadPaths(project.id, [relPath], true)
-      showToast('info', `已加入上传队列：${relPath}`)
+      const result = await window.sftpApi.gitUploadSelectedToSftp(project.id, [relPath])
+      showToast('info', result.queuedCount ? '已加入上传队列：' + relPath : '文件已忽略或不可上传')
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
     }
@@ -822,6 +863,34 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
     const q = changesQuery.trim().toLowerCase()
     return q ? unstagedList.filter((i) => i.path.toLowerCase().includes(q)) : unstagedList
   }, [unstagedList, changesQuery])
+
+  const ignoredStaged = gitStatus?.ignoredStaged ?? []
+  const visiblePaths = [...new Set([...filteredStaged, ...filteredUnstaged].map((i) => i.path))]
+  const ignoreTargets = visiblePaths.filter((p) => ignoreSelection?.has(p))
+  const directories = new Set<string>()
+  if (ignoreSelection) {
+    for (const path of visiblePaths) {
+      for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) directories.add(path.slice(0, i))
+    }
+  }
+  const ignoreCheckbox = (path: string) => ignoreSelection && (
+    <input type="checkbox" className="rounded accent-[#007aff] shrink-0" title="勾选以在本机忽略"
+      checked={ignoreSelection.has(path)} onClick={(e) => e.stopPropagation()}
+      onChange={() => {
+        const next = new Set(ignoreSelection)
+        if (next.has(path)) next.delete(path)
+        else next.add(path)
+        setIgnoreSelection(next)
+      }} />
+  )
+  const ignoreButton = (path: string) => (
+    <button type="button" disabled={busyOp !== null}
+      onClick={(e) => { e.stopPropagation(); void handleIgnore([path], true) }}
+      className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label"
+      title="仅本机忽略，同目录项目共享，跳过 Git 暂存、提交和上传">
+      <EyeOff className="w-3.5 h-3.5" />
+    </button>
+  )
 
   const uploadablePaths = Array.from(
     new Set([...stagedList, ...unstagedList].filter((i) => !i.deleted).map((i) => i.path))
@@ -1160,6 +1229,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => {
+                setIgnoreSelection(null)
                 setMultiSelectMode((prev) => {
                   const next = !prev
                   if (next) {
@@ -1323,10 +1393,57 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
               )}
 
               <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                {ignoredStaged.length > 0 && (
+                  <div className="rounded-xl bg-ios-orange/10 p-2.5 text-[11px] text-ios-label space-y-1">
+                    <p>已忽略的文件仍在暂存区，提交已暂停。请取消暂存或取消忽略。</p>
+                    {ignoredStaged.map((path) => (
+                      <div key={path} className="flex items-center justify-between gap-2">
+                        <span className="break-all font-mono">{path}</span>
+                        <button className="text-ios-blue shrink-0" onClick={() => void handleUnstage([path])}>
+                          取消暂存
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <IgnoredPaths vcs="Git" ignoredPaths={gitStatus?.ignoredPaths ?? []} busy={busyOp !== null}
+                  onRestore={(paths) => void handleIgnore(paths, false)} />
+                {(visiblePaths.length > 0 || ignoreSelection) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-ios-blue">
+                    {ignoreSelection ? (
+                      <>
+                        <button disabled={!ignoreTargets.length || busyOp !== null} className="disabled:opacity-40"
+                          onClick={() => void handleIgnore(ignoreTargets, true)}>
+                          忽略选中 ({ignoreTargets.length})
+                        </button>
+                        <button onClick={() => setIgnoreSelection(new Set(visiblePaths))}>全选</button>
+                        {directories.size > 0 && (
+                          <select value="" className="max-w-[45%] bg-ios-fill rounded-md text-ios-label"
+                            aria-label="忽略目录及其子项"
+                            onChange={(e) => {
+                              const dir = e.target.value
+                              if (dir && window.confirm('本机同目录的项目将忽略「' + dir + '」及所有子项，是否继续？')) {
+                                void handleIgnore([dir], true)
+                              }
+                            }}>
+                            <option value="">忽略目录…</option>
+                            {[...directories].map((dir) => <option key={dir} value={dir}>{dir}/</option>)}
+                          </select>
+                        )}
+                        <button className="text-ios-secondary ml-auto" onClick={() => setIgnoreSelection(null)}>取消</button>
+                      </>
+                    ) : (
+                      <button className="inline-flex items-center gap-1 text-ios-secondary hover:text-ios-blue"
+                        onClick={() => { setMultiSelectMode(false); setIgnoreSelection(new Set()) }}>
+                        <EyeOff className="w-3 h-3" /> 批量忽略文件或目录
+                      </button>
+                    )}
+                  </div>
+                )}
                 {!hasAnyChanges ? (
                   <div className="py-12 text-center space-y-1.5">
                     <Check className="w-7 h-7 text-ios-green mx-auto" />
-                    <p className="text-xs font-medium text-ios-label">工作区干净，暂无未提交修改</p>
+                    <p className="text-xs font-medium text-ios-label">{gitStatus?.ignoredPaths?.length ? '暂无未忽略的变更' : '工作区干净，暂无未提交修改'}</p>
                     <p className="text-[11px] text-ios-tertiary">
                       本地代码修改后会自动出现在这里
                     </p>
@@ -1416,7 +1533,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                             已暂存 ({filteredStaged.length})
                           </span>
                           <button
-                            onClick={() => void handleUnstage()}
+                            onClick={() => void handleUnstage(ignoredStaged.length ? stagedList.map((i) => i.path) : undefined)}
                             className="text-[11px] text-ios-secondary hover:text-ios-label font-medium"
                           >
                             全部取消
@@ -1442,6 +1559,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {ignoreCheckbox(item.path)}
                                   {isRemoteSync && multiSelectMode && (
                                     <input
                                       type="checkbox"
@@ -1461,6 +1579,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                   <span className="truncate font-mono">{item.path}</span>
                                 </div>
                                 <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                  {ignoreButton(item.path)}
                                   {!item.deleted && (
                                     <button
                                       onClick={(e) => {
@@ -1537,6 +1656,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  {ignoreCheckbox(item.path)}
                                   {isRemoteSync && multiSelectMode && (
                                     <input
                                       type="checkbox"
@@ -1556,6 +1676,7 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                   <span className="truncate font-mono">{item.path}</span>
                                 </div>
                                 <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                  {ignoreButton(item.path)}
                                   {!item.deleted && (
                                     <button
                                       onClick={(e) => {
@@ -1586,9 +1707,9 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                                       void handleAddToGitignore(item.path)
                                     }}
                                     className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-orange"
-                                    title="添加到 .gitignore"
+                                    title="添加到 .gitignore（仓库规则，仅作用于未跟踪文件）"
                                   >
-                                    <EyeOff className="w-3.5 h-3.5" />
+                                    <FilePlus2 className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     onClick={(e) => {
@@ -1664,10 +1785,9 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                       onClick={() => void handleCommit(false)}
                       disabled={
                         (!hasAnyChanges && !amend) ||
-                        conflictedList.length > 0 ||
+                        conflictedList.length > 0 || ignoredStaged.length > 0 ||
                         !commitMsg.trim() ||
-                        busyOp === 'commit' ||
-                        busyOp === 'commit-push'
+                        busyOp !== null
                       }
                       className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-ios-card border border-ios-border hover:bg-ios-fill text-xs font-medium text-ios-label disabled:opacity-40 transition"
                     >
@@ -1683,10 +1803,9 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                       onClick={() => void handleCommit(true)}
                       disabled={
                         (!hasAnyChanges && !amend) ||
-                        conflictedList.length > 0 ||
+                        conflictedList.length > 0 || ignoredStaged.length > 0 ||
                         !commitMsg.trim() ||
-                        busyOp === 'commit' ||
-                        busyOp === 'commit-push'
+                        busyOp !== null
                       }
                       className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-xs font-medium shadow-sm disabled:opacity-40 transition"
                     >

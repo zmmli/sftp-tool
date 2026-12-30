@@ -73,6 +73,7 @@ import {
 import { SftpManager } from './sftpManager'
 import { SshTerminalService } from './sshTerminalService'
 import { SvnIgnore } from './svnIgnore'
+import { GitIgnore, pathKey } from './vcsIgnore'
 import { SvnService } from './svnService'
 import { UploadQueue } from './uploadQueue'
 import { WatchEngine } from './watchEngine'
@@ -94,6 +95,7 @@ export class SyncOrchestrator extends EventEmitter {
   private ssh: SshTerminalService
   private hostKeys: HostKeyStore
   private runtimes = new Map<string, ProjectRuntime>()
+  private gitignoreWatches = new Map<string, () => void>()
 
   constructor(
     store: ProjectStore,
@@ -246,6 +248,7 @@ export class SyncOrchestrator extends EventEmitter {
   public saveProject(input: ProjectInput): ProjectConfig {
     const previous = input.id ? this.store.getProjectPublic(input.id) : undefined
     const saved = this.store.saveProject(input)
+    if (previous && previous.localPath !== saved.localPath) this.releaseUnusedWatches()
     const smbTargetChanged =
       saved.sftp.protocol === 'smb' && previous && previous.remotePath !== saved.remotePath
     if (previous && (!sameLogin(previous.sftp, saved.sftp) || smbTargetChanged)) {
@@ -277,6 +280,7 @@ export class SyncOrchestrator extends EventEmitter {
     await this.disconnectProject(projectId)
     this.runtimes.delete(projectId)
     const deleted = this.store.deleteProject(projectId)
+    this.releaseUnusedWatches()
     this.emit('projects-changed', this.store.listProjects())
     return deleted
   }
@@ -1000,9 +1004,47 @@ export class SyncOrchestrator extends EventEmitter {
     return false
   }
 
+  private gitIgnoreFor(project: ProjectConfig): GitIgnore {
+    if (this.requirePublicProject(project.id).localPath !== project.localPath) {
+      throw new Error('项目目录已更改，请刷新 Git 变更')
+    }
+    return new GitIgnore(this.store.getIgnoredPaths(project.id, 'git'))
+  }
+
   public async gitStatus(projectId: string): Promise<GitStatusResult> {
-    const project = this.requireProjectWithSecret(projectId)
-    return this.git.getStatus(project.localPath)
+    const project = this.requirePublicProject(projectId)
+    this.watchGitignore(project.localPath)
+    const status = await this.git.getStatus(project.localPath)
+    return this.gitIgnoreFor(project).filter(status)
+  }
+
+  public async gitSetIgnored(projectId: string, paths: string[], ignored: boolean): Promise<GitStatusResult> {
+    if (!Array.isArray(paths) || !paths.length || typeof ignored !== 'boolean') {
+      throw new Error('请选择 Git 路径')
+    }
+    const project = this.requirePublicProject(projectId)
+    const status = await this.git.getStatus(project.localPath)
+    const next = new Map(this.gitIgnoreFor(project).paths.map((p) => [pathKey(p), p]))
+    const entries = new Set<string>()
+    for (const { path } of [...status.staged, ...status.unstaged]) {
+      entries.add(path)
+      for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) entries.add(path.slice(0, i))
+    }
+    for (const path of paths) {
+      if (!ignored) {
+        next.delete(pathKey(path))
+        continue
+      }
+      if (!entries.has(path) || !path || path === '.' || path.startsWith('/') ||
+          path.split('/').includes('..') || status.conflicted.some((c) => c.path === path)) {
+        throw new Error('仅可忽略当前无冲突的文件或子目录，请刷新 Git 变更')
+      }
+      resolveLocalPath(project.localPath, path)
+      next.set(pathKey(path), path)
+    }
+    const rules = new GitIgnore([...next.values()])
+    this.store.setIgnoredPaths(projectId, 'git', rules.paths)
+    return rules.filter(status)
   }
 
   public async gitInit(projectId: string): Promise<string> {
@@ -1014,14 +1056,41 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async gitStage(projectId: string, paths?: string[]): Promise<GitStatusResult> {
     const project = this.requireProjectWithSecret(projectId)
-    await this.git.stage(project.localPath, paths)
-    return this.git.getStatus(project.localPath)
+    const status = await this.git.getStatus(project.localPath)
+    const rules = this.gitIgnoreFor(project)
+    const candidates = [...status.unstaged, ...status.conflicted]
+    const byPath = new Map(candidates.map((item) => [item.path, item]))
+    if (paths?.length) {
+      for (const path of paths) {
+        const item = byPath.get(path)
+        if (!item || rules.matchesChange(item) || rules.contains(path)) {
+          throw new Error('所选路径已被忽略或状态已变化，请刷新 Git 变更')
+        }
+      }
+    }
+    const targets = paths?.length ? paths : candidates
+      .filter((item) => !rules.matchesChange(item) && !rules.contains(item.path))
+      .map((item) => item.path)
+    await this.git.stageExact(project.localPath, targets)
+    return this.gitStatus(projectId)
   }
 
   public async gitUnstage(projectId: string, paths?: string[]): Promise<GitStatusResult> {
     const project = this.requireProjectWithSecret(projectId)
+    if (paths?.length) {
+      // Both sides of a staged rename must leave the index together.
+      const status = await this.git.getStatus(project.localPath)
+      const targets = new Set(paths)
+      for (const item of status.staged) {
+        if (item.indexStatus === 'R' && item.origPath && targets.has(item.path)) targets.add(item.origPath)
+      }
+      if (this.requirePublicProject(projectId).localPath !== project.localPath) {
+        throw new Error('项目目录已更改，请刷新 Git 变更')
+      }
+      paths = [...targets]
+    }
     await this.git.unstage(project.localPath, paths)
-    return this.git.getStatus(project.localPath)
+    return this.gitStatus(projectId)
   }
 
   public async gitDiscard(
@@ -1036,7 +1105,7 @@ export class SyncOrchestrator extends EventEmitter {
       message: `Git: 已放弃 ${items.length} 个文件的本地修改`
     })
     this.emit('local-changed', { projectId })
-    return this.git.getStatus(project.localPath)
+    return this.gitStatus(projectId)
   }
 
   public async gitCommit(
@@ -1045,6 +1114,14 @@ export class SyncOrchestrator extends EventEmitter {
     options?: { amend?: boolean; push?: boolean }
   ): Promise<{ output: string; pushed: boolean }> {
     const project = this.requireProjectWithSecret(projectId)
+    // Check the real index even when a different Git client staged an ignored path.
+    const rawStatus = await this.git.getStatus(project.localPath)
+    const status = this.gitIgnoreFor(project).filter(rawStatus)
+    if (!status.isRepo) throw new Error('无法确认 Git 暂存区状态，请刷新后重试')
+    if (status.conflicted.length) throw new Error('请先解决 Git 冲突')
+    if (status.ignoredStaged?.length) {
+      throw new Error('暂存区包含已忽略的路径，请先取消暂存或取消忽略：' + status.ignoredStaged.join('、'))
+    }
     const commitOut = await this.git.commit(project.localPath, message, { amend: options?.amend })
     this.pushLog(projectId, {
       direction: 'system',
@@ -1405,17 +1482,46 @@ export class SyncOrchestrator extends EventEmitter {
     return cfg
   }
 
+  // Local-only projects have no upload watcher. Watch just the root rules file
+  // (including creation and atomic replacement), once per opened directory.
+  private watchGitignore(localPath: string): void {
+    const key = pathKey(localPath)
+    if (this.gitignoreWatches.has(key)) return
+    const file = resolveLocalPath(localPath, '.gitignore')
+    const changed = (current: fs.Stats, previous: fs.Stats) => {
+      if (!current.nlink && !previous.nlink) return
+      this.reloadGitignore(localPath)
+    }
+    fs.watchFile(file, { persistent: false, interval: 1000 }, changed)
+    this.gitignoreWatches.set(key, () => fs.unwatchFile(file, changed))
+  }
+
+  private releaseUnusedWatches(): void {
+    const roots = new Set(this.store.listProjects().map((p) => pathKey(p.localPath)))
+    for (const [key, stop] of this.gitignoreWatches) {
+      if (roots.has(key)) continue
+      stop()
+      this.gitignoreWatches.delete(key)
+    }
+  }
+
+  private reloadGitignore(localPath: string): void {
+    for (const project of this.store.listProjects()) {
+      if (pathKey(project.localPath) !== pathKey(localPath)) continue
+      if (project.sync.useGitignore) this.runtimes.get(project.id)?.ignoreEngine.reload()
+      this.emit('local-changed', { projectId: project.id })
+    }
+  }
+
   public async gitAddToGitignore(projectId: string, pattern: string): Promise<string> {
     const project = this.requireProjectWithSecret(projectId)
     const added = await this.git.addToGitignore(project.localPath, pattern)
-    const rt = this.runtimes.get(projectId)
-    if (rt) rt.ignoreEngine.reload()
+    this.reloadGitignore(project.localPath)
     this.pushLog(projectId, {
       direction: 'system',
       level: 'info',
       message: `已将 ${added} 添加到 .gitignore`
     })
-    this.emit('local-changed', { projectId })
     return added
   }
 
@@ -1458,50 +1564,14 @@ export class SyncOrchestrator extends EventEmitter {
       throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
-    const status = await this.git.getStatus(project.localPath)
+    const status = await this.gitStatus(projectId)
     if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
     if (!status.isRepo) {
       throw new Error('当前项目不是 Git 仓库')
     }
 
-    const candidates = new Set<string>()
-    for (const item of [...status.staged, ...status.unstaged]) {
-      if (item.deleted) continue
-      if (rt.ignoreEngine.isIgnored(item.path, false)) continue
-      try {
-        const abs = resolveLocalPath(project.localPath, item.path)
-        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-          candidates.add(item.path)
-        }
-      } catch {
-        // skip invalid
-      }
-    }
-
-    if (candidates.size === 0) {
-      return { queuedCount: 0 }
-    }
-
-    if (this.sftp.getState(projectId).state !== 'connected') {
-      await this.sftp.connect(project)
-    }
-
-    // If queue was paused, unpause so user-initiated upload runs right away
-    if (rt.queue.getStatus().paused) {
-      rt.queue.setPaused(false)
-    }
-
-    for (const rel of candidates) {
-      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
-    }
-
-    this.pushLog(projectId, {
-      direction: 'system',
-      level: 'info',
-      message: `Git → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个 Git 变更文件加入上传队列`
-    })
-
-    return { queuedCount: candidates.size }
+    const paths = [...status.staged, ...status.unstaged].filter((item) => !item.deleted).map((item) => item.path)
+    return this.queueVcsFiles(project, rt, paths, 'git', 'Git 变更')
   }
 
   public async gitUploadSelectedToSftp(
@@ -1513,43 +1583,7 @@ export class SyncOrchestrator extends EventEmitter {
       throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
-    const candidates = new Set<string>()
-    for (const raw of relPaths) {
-      const rel = raw.replace(/\\/g, '/').replace(/^\/+/, '')
-      if (!rel || rt.ignoreEngine.isIgnored(rel, false)) continue
-      try {
-        const abs = resolveLocalPath(project.localPath, rel)
-        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-          candidates.add(rel)
-        }
-      } catch {
-        // skip invalid or deleted files
-      }
-    }
-
-    if (candidates.size === 0) {
-      return { queuedCount: 0 }
-    }
-
-    if (this.sftp.getState(projectId).state !== 'connected') {
-      await this.sftp.connect(project)
-    }
-
-    if (rt.queue.getStatus().paused) {
-      rt.queue.setPaused(false)
-    }
-
-    for (const rel of candidates) {
-      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
-    }
-
-    this.pushLog(projectId, {
-      direction: 'system',
-      level: 'info',
-      message: `Git 选择性上传 → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个选中文件加入上传队列`
-    })
-
-    return { queuedCount: candidates.size }
+    return this.queueVcsFiles(project, rt, relPaths, 'git', 'Git 选择性上传')
   }
 
   public async gitUploadCommitToSftp(
@@ -1564,42 +1598,8 @@ export class SyncOrchestrator extends EventEmitter {
     const files = await this.git.getCommitFiles(project.localPath, commitHash)
     if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
 
-    const candidates = new Set<string>()
-    for (const f of files) {
-      if (f.status === 'D') continue
-      if (rt.ignoreEngine.isIgnored(f.path, false)) continue
-      try {
-        const abs = resolveLocalPath(project.localPath, f.path)
-        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-          candidates.add(f.path)
-        }
-      } catch {
-        // skip missing files
-      }
-    }
-
-    if (candidates.size === 0) {
-      return { queuedCount: 0 }
-    }
-
-    if (this.sftp.getState(projectId).state !== 'connected') {
-      await this.sftp.connect(project)
-    }
-    if (rt.queue.getStatus().paused) {
-      rt.queue.setPaused(false)
-    }
-
-    for (const rel of candidates) {
-      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
-    }
-
-    this.pushLog(projectId, {
-      direction: 'system',
-      level: 'info',
-      message: `Git Commit (${commitHash.slice(0, 7)}) → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个文件加入上传队列`
-    })
-
-    return { queuedCount: candidates.size }
+    const paths = files.filter((file) => file.status !== 'D').map((file) => file.path)
+    return this.queueVcsFiles(project, rt, paths, 'git', 'Git Commit (' + commitHash.slice(0, 7) + ')')
   }
 
   // ==================== SVN Operations ====================
@@ -1631,11 +1631,11 @@ export class SyncOrchestrator extends EventEmitter {
     }
     const project = this.requirePublicProject(projectId)
     const status = await this.svn.getStatus(project.localPath)
-    const next = new Set(this.svnIgnoreFor(project).paths)
+    const next = new Map(this.svnIgnoreFor(project).paths.map((p) => [pathKey(p), p]))
     const entries = new Map([...status.changes, ...status.unversioned].map((item) => [item.path, item]))
     for (const path of paths) {
       if (!ignored) {
-        next.delete(path)
+        next.delete(pathKey(path))
         continue
       }
       const entry = entries.get(path)
@@ -1643,9 +1643,9 @@ export class SyncOrchestrator extends EventEmitter {
         throw new Error('仅可忽略当前无冲突的文件或子目录，请刷新 SVN 变更')
       }
       resolveLocalPath(project.localPath, path)
-      next.add(path)
+      next.set(pathKey(path), path)
     }
-    const rules = new SvnIgnore([...next])
+    const rules = new SvnIgnore([...next.values()])
     this.store.setSvnIgnoredPaths(projectId, rules.paths)
     return rules.filter(status)
   }
@@ -1747,17 +1747,15 @@ export class SyncOrchestrator extends EventEmitter {
       // SVN initially lists an unversioned directory as one row. Only expand
       // newly added directories, never tracked parents with unchecked children.
       const newDirs = toAdd.filter((p) => fs.lstatSync(resolveLocalPath(project.localPath, p)).isDirectory())
+      const added = await this.svn.getStatus(project.localPath)
       if (newDirs.length) {
-        const added = await this.svn.getStatus(project.localPath)
         for (const item of added.changes) {
           if (item.status === 'A' && newDirs.some((p) => item.path.startsWith(p + '/'))) {
             targets.add(item.path)
           }
         }
       }
-      if (this.svnIgnoreFor(project).paths.some((p) => !rules.paths.includes(p))) {
-        throw new Error('SVN 忽略规则已更改，请刷新后重新提交')
-      }
+      this.svnIgnoreFor(project).checkTargets(added, [...targets], 'commit')
     }
     const output = await this.svn.commit(project.localPath, message, [...targets], credentials)
     this.pushLog(projectId, {
@@ -1843,7 +1841,7 @@ export class SyncOrchestrator extends EventEmitter {
     const paths = [...status.changes, ...status.unversioned]
       .filter((item) => !item.deleted)
       .map((item) => item.path)
-    return this.queueSvnFiles(project, rt, paths, 'SVN 变更')
+    return this.queueVcsFiles(project, rt, paths, 'svn', 'SVN 变更')
   }
 
   public async svnUploadPathToSftp(
@@ -1860,7 +1858,7 @@ export class SyncOrchestrator extends EventEmitter {
     if (!rel || this.svnIgnoreFor(project).matches(rel)) return { queuedCount: 0 }
     assertRealPathInsideRoot(project.localPath, abs)
     const files = await collectLocalFilesRecursive(project.localPath, rel, rt.ignoreEngine)
-    return this.queueSvnFiles(project, rt, files, 'SVN 工作副本')
+    return this.queueVcsFiles(project, rt, files, 'svn', 'SVN 工作副本')
   }
 
   public async svnUploadRevisionToSftp(
@@ -1872,20 +1870,22 @@ export class SyncOrchestrator extends EventEmitter {
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
       throw new Error('本地项目未配置远程同步目标')
     }
-    return this.queueSvnFiles(project, this.ensureRuntime(project), relPaths, `SVN r${revision}`)
+    return this.queueVcsFiles(project, this.ensureRuntime(project), relPaths, 'svn', `SVN r${revision}`)
   }
 
-  // All SVN upload entry points share this filter. The regular file sync queue
+  // All VCS upload entry points share this filter. The regular file sync queue
   // and editor still use only the project's file sync rules.
-  private async queueSvnFiles(
+  private async queueVcsFiles(
     project: ProjectConfig,
     rt: ProjectRuntime,
     paths: string[],
+    vcs: 'git' | 'svn',
     source: string
   ): Promise<{ queuedCount: number }> {
     const projectId = project.id
     if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
-    const rules = this.svnIgnoreFor(project)
+    const getRules = () => vcs === 'git' ? this.gitIgnoreFor(project) : this.svnIgnoreFor(project)
+    const rules = getRules()
     const candidates = new Set<string>()
     for (const raw of paths) {
       try {
@@ -1902,9 +1902,9 @@ export class SyncOrchestrator extends EventEmitter {
     if (this.sftp.getState(projectId).state !== 'connected') {
       await this.sftp.connect(project)
       if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
-      const current = this.svnIgnoreFor(project)
+      const current = getRules()
       for (const rel of candidates) {
-        if (current.matches(rel)) candidates.delete(rel)
+        if (current.matches(rel) || rt.ignoreEngine.isIgnored(rel, false)) candidates.delete(rel)
       }
       if (!candidates.size) return { queuedCount: 0 }
     }
@@ -1921,6 +1921,8 @@ export class SyncOrchestrator extends EventEmitter {
   }
 
   public async shutdown(): Promise<void> {
+    for (const stop of this.gitignoreWatches.values()) stop()
+    this.gitignoreWatches.clear()
     this.ssh.disconnectAll()
     for (const rt of this.runtimes.values()) {
       rt.queue.dispose()

@@ -251,6 +251,25 @@ function mapSvnStatusCode(item: string, props: string, treeConflicted: boolean):
   }
 }
 
+const ignoreProperties = new Set(['svn:ignore', 'svn:global-ignores'])
+
+function parseProperties(xml: string, targets: string[]): Map<string, Map<string, string>> {
+  if (!/<properties>[\s\S]*<\/properties>/.test(xml)) throw new Error('无效的 SVN 属性列表')
+  // proplist omits targets with no properties. Compare XML values verbatim, including binary data.
+  const result = new Map(targets.map((target) => [target, new Map<string, string>()]))
+  for (const entry of xml.matchAll(/<target\b([^>]*)>([\s\S]*?)<\/target>/g)) {
+    const name = parseXmlAttrs(entry[1]).path.replace(/\\/g, '/').replace(/^\.\//, '')
+    const props = result.get(name)
+    if (!props) throw new Error('SVN 属性路径不匹配')
+    for (const prop of entry[2].matchAll(/<property\b([^>]*?)(?:\/>|>([\s\S]*?)<\/property>)/g)) {
+      const attrs = parseXmlAttrs(prop[1])
+      if (!attrs.name) throw new Error('缺少 SVN 属性名')
+      props.set(attrs.name, (attrs.encoding ?? '') + ':' + (prop[2] ?? ''))
+    }
+  }
+  return result
+}
+
 export function parseSvnStatusXml(xml: string): {
   changes: SvnChangeItem[]
   unversioned: SvnChangeItem[]
@@ -278,7 +297,7 @@ export function parseSvnStatusXml(xml: string): {
 
     if (item === 'ignored' || item === 'external') continue
     // Skip root directory '.' unless it actually has property/conflict changes
-    if (rawPath === '.' && props === 'none' && !treeConflicted) continue
+    if (rawPath === '.' && props === 'none' && !treeConflicted && item !== 'conflicted') continue
 
     const code = mapSvnStatusCode(item, props, treeConflicted)
     if (!code) continue
@@ -536,6 +555,50 @@ export class SvnService {
     }
   }
 
+  private async readProperties(localPath: string, paths: string[], base: boolean) {
+    if (!paths.length) return new Map<string, Map<string, string>>()
+    const args = ['proplist', '--xml', '--verbose', '--depth', 'empty']
+    if (base) args.push('-r', 'BASE')
+    const res = await this.executor.execText(localPath, [...args, '--', ...paths.map(toSvnPegPath)])
+    if (res.stderr.trim()) throw new Error(res.stderr)
+    return parseProperties(res.stdout, paths)
+  }
+
+  private async protectIgnoreProperties(localPath: string, changes: SvnChangeItem[]) {
+    const candidates = changes.filter((item) => !item.conflicted && item.propsStatus === 'modified')
+    const hidden = new Set<SvnChangeItem>()
+    // Batch only changed properties. BASE is local and each target uses its own working revision.
+    for (let i = 0; i < candidates.length; i += 50) {
+      const batch = candidates.slice(i, i + 50)
+      const workingPaths = batch.map((item) => item.path)
+      const basePaths = batch.filter((item) => item.status !== 'A').map((item) => item.path)
+      try {
+        const [working, base] = await Promise.all([
+          this.readProperties(localPath, workingPaths, false),
+          this.readProperties(localPath, basePaths, true)
+        ])
+        for (const item of batch) {
+          const before = base.get(item.path) ?? new Map<string, string>()
+          const after = working.get(item.path)!
+          const changed = [...new Set([...before.keys(), ...after.keys()])]
+            .filter((name) => before.get(name) !== after.get(name))
+          if (!changed.length) {
+            item.commitBlocked = '无法确认 SVN 属性变化，请刷新后重试'
+          } else if (changed.some((name) => ignoreProperties.has(name))) {
+            if (item.status === 'M' && changed.every((name) => ignoreProperties.has(name))) {
+              hidden.add(item)
+            } else {
+              item.commitBlocked = '包含 SVN 忽略属性，无法与其他修改分开提交'
+            }
+          }
+        }
+      } catch {
+        for (const item of batch) item.commitBlocked = '读取 SVN 属性失败，请刷新后重试'
+      }
+    }
+    return changes.filter((item) => !hidden.has(item))
+  }
+
   public async getStatus(localPath: string): Promise<SvnStatusResult> {
     if (!fs.existsSync(localPath)) {
       return {
@@ -592,6 +655,7 @@ export class SvnService {
 
     const statusRes = await this.executor.execText(localPath, ['status', '--xml'])
     const parsed = parseSvnStatusXml(statusRes.stdout)
+    parsed.changes = await this.protectIgnoreProperties(localPath, parsed.changes)
 
     return {
       isWorkingCopy: true,
